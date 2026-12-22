@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="ابعت ملفات PDF أو صور واسأل عنها — الإجابة من ملفاتك بس">
+  <title>اسأل ملفك</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/pdf-lib.min.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <img src="icons/icon-192.png" alt="" width="32" height="32">
+    <h1>اسأل ملفك</h1>
+    <span id="netBadge" class="badge warn" hidden>مفيش نت</span>
+  </header>
+
+  <main>
+    <!-- الملفات -->
+    <section id="tab-files" class="tab active" aria-label="الملفات">
+      <label class="dropzone" id="dropzone">
+        <input type="file" id="fileInput" multiple accept="application/pdf,image/*" hidden>
+        <span class="plus">+</span>
+        <strong>أضف ملف PDF أو صور</strong>
+        <small>الملفات بتتحفظ على موبايلك. حد Gemini للملف الواحد: 50 ميجا و1000 صفحة — ولو أكبر هتلاقي زر "تصغير الملف".</small>
+      </label>
+      <div id="docBusy" class="busy" hidden></div>
+      <div id="docList" class="doc-list"></div>
+      <p id="docsEmpty" class="empty">لسه مفيش ملفات. ابدأ بإضافة كتاب أو ملزمة أو صور صفحات.</p>
+      <button id="goChat" class="btn primary block" hidden>اسأل عن الملفات المختارة ←</button>
+    </section>
+
+    <!-- المحادثة -->
+    <section id="tab-chat" class="tab" aria-label="المحادثة">
+      <div class="chat-head">
+        <div class="segmented" role="tablist">
+          <button data-mode="ask" class="on" role="tab">❓ أسئلة وحلول</button>
+          <button data-mode="locate" role="tab">📑 مكان العناوين</button>
+        </div>
+        <button id="newChat" class="btn ghost small">محادثة جديدة</button>
+      </div>
+      <div id="chatDocs" class="chat-docs"></div>
+      <div id="messages" class="messages"></div>
+      <form id="composer" class="composer">
+        <div id="attachRow" class="attach-row" hidden></div>
+        <div class="composer-row">
+          <label class="icon-btn" title="أرفق صورة أو PDF فيه الأسئلة">
+            <input type="file" id="qAttach" accept="image/*,application/pdf" multiple hidden>
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"/></svg>
+          </label>
+          <textarea id="input" rows="1" placeholder="اكتب سؤالك…"></textarea>
+          <button id="sendBtn" class="send" type="submit" aria-label="إرسال">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z" transform="scale(-1,1) translate(-24,0)"/></svg>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- الإعدادات -->
+    <section id="tab-settings" class="tab" aria-label="الإعدادات">
+      <div class="card">
+        <h2>مفتاح Gemini</h2>
+        <ol class="steps">
+          <li>افتح <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> وسجّل بحساب جوجل.</li>
+          <li>اضغط <b>Create API key</b> وانسخ المفتاح.</li>
+          <li>الصقه هنا واضغط حفظ.</li>
+        </ol>
+        <div class="field">
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false" dir="ltr" placeholder="AIza...">
+          <button id="toggleKey" class="btn ghost small" type="button">إظهار</button>
+        </div>
+        <div class="row">
+          <button id="saveKey" class="btn primary">حفظ وتجربة</button>
+          <span id="keyStatus" class="muted"></span>
+        </div>
+        <p class="muted small">المفتاح بيتحفظ على موبايلك بس، وبيتبعت لجوجل مباشرة.</p>
+      </div>
+
+      <div class="card">
+        <h2>الموديل</h2>
+        <input id="model" list="modelList" dir="ltr" spellcheck="false" placeholder="gemini-flash-latest">
+        <datalist id="modelList"></datalist>
+        <p class="muted small">الموديلات "flash" سريعة ومجانية بحدود أعلى. "pro" أدق في الأسئلة الصعبة بس حدودها المجانية أقل.</p>
+        <button id="saveModel" class="btn ghost">حفظ الموديل</button>
+      </div>
+
+      <div class="card">
+        <h2>التخزين</h2>
+        <p id="storageInfo" class="muted">…</p>
+        <button id="clearAll" class="btn danger">مسح كل الملفات والمحادثات</button>
+      </div>
+      <p class="muted small center">اسأل ملفك — الإجابات من ملفاتك بس.</p>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-tab="files" class="on">
+      <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm7 1.5V9h5.5L13 3.5zM8 13h8v1.6H8V13zm0 3.5h8v1.6H8v-1.6z"/></svg>
+      <span>الملفات</span>
+    </button>
+    <button data-tab="chat">
+      <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 1-2zm3 6v2h10V9H7zm0 4v2h7v-2H7z"/></svg>
+      <span>اسأل</span>
+    </button>
+    <button data-tab="settings">
+      <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1l-.4-2.6h-4l-.4 2.6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L4.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+      <span>الإعدادات</span>
+    </button>
+  </nav>
+
+  <!-- نافذة تصغير الملف -->
+  <dialog id="shrinkDlg" class="sheet">
+    <form method="dialog" class="sheet-head">
+      <h2>تصغير الملف</h2>
+      <button class="icon-btn" aria-label="إغلاق">✕</button>
+    </form>
+    <div id="shrinkBody"></div>
+  </dialog>
+
+  <!-- عارض الصفحات -->
+  <dialog id="viewerDlg" class="viewer">
+    <div class="viewer-head">
+      <button id="vClose" class="icon-btn" aria-label="إغلاق">✕</button>
+      <span id="vTitle" class="ellipsis"></span>
+    </div>
+    <div id="vScroll" class="viewer-body"><canvas id="vCanvas" dir="ltr"></canvas><img id="vImg" alt="" hidden></div>
+    <div class="viewer-foot">
+      <button id="vPrev" class="btn ghost small">→ السابقة</button>
+      <span>صفحة <input id="vPage" type="number" min="1" inputmode="numeric"> من <span id="vTotal"></span></span>
+      <button id="vNext" class="btn ghost small">التالية ←</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

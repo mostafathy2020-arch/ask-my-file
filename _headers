@@ -1,0 +1,8 @@
+/vendor/pdf.min.mjs
+  Content-Type: text/javascript; charset=utf-8
+
+/vendor/pdf.worker.min.mjs
+  Content-Type: text/javascript; charset=utf-8
+
+/sw.js
+  Cache-Control: no-cache
