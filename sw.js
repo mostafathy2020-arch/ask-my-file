@@ -1,5 +1,5 @@
 // بيخلي واجهة التطبيق تفتح بسرعة حتى من غير نت (الأسئلة نفسها محتاجة نت)
-const CACHE = 'askmyfile-v6';
+const CACHE = 'askmyfile-v7';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './db.js', './gemini.js', './pdftools.js', './md.js',
   './manifest.webmanifest', './vendor/pdf.min.mjs', './vendor/pdf.worker.min.mjs', './vendor/pdf-lib.min.js',
@@ -7,7 +7,13 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: 'reload' علشان ناخد أحدث نسخة من السيرفر مش نسخة قديمة من كاش المتصفح
+  e.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {

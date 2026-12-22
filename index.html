@@ -82,11 +82,21 @@
       </div>
 
       <div class="card">
-        <h2>الموديل</h2>
-        <input id="model" list="modelList" dir="ltr" spellcheck="false" placeholder="gemini-flash-latest">
-        <datalist id="modelList"></datalist>
-        <p class="muted small">الموديلات "flash" سريعة ومجانية بحدود أعلى. "pro" أدق في الأسئلة الصعبة بس حدودها المجانية أقل.</p>
-        <button id="saveModel" class="btn ghost">حفظ الموديل</button>
+        <h2>السرعة</h2>
+        <div class="opts">
+          <label class="opt"><input type="radio" name="speed" value="fast" checked> <span><b>⚡ سريع</b> — بيرد في ثواني، ومناسب لأغلب الأسئلة</span></label>
+          <label class="opt"><input type="radio" name="speed" value="accurate"> <span><b>🎯 أدق</b> — أبطأ وساعات بيبقى مزحوم، ولو مردش بيتحول للسريع لوحده</span></label>
+        </div>
+        <p id="modelInfo" class="muted small"></p>
+        <details>
+          <summary class="muted small">اختيار موديل معيّن (للمتقدمين)</summary>
+          <input id="model" list="modelList" dir="ltr" spellcheck="false" placeholder="مثلًا gemini-3.5-flash-lite" style="margin-top:.5rem">
+          <datalist id="modelList"></datalist>
+          <div class="row">
+            <button id="saveModel" class="btn ghost small">استخدم الموديل ده</button>
+            <button id="resetModel" class="btn ghost small" hidden>رجوع للتلقائي</button>
+          </div>
+        </details>
       </div>
 
       <div class="card">

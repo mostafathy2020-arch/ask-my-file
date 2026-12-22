@@ -69,9 +69,9 @@ function abortIf(signal) {
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
 }
 
-async function renderToJpeg(page, dpi, q, canvas) {
+async function renderToJpeg(page, dpi, q, canvas, maxSide = 4000) {
   const base = page.getViewport({ scale: 1 });
-  const scale = Math.min(dpi / 72, 4000 / Math.max(base.width, base.height));
+  const scale = Math.min(dpi / 72, maxSide / Math.max(base.width, base.height));
   const v = page.getViewport({ scale });
   canvas.width = Math.ceil(v.width);
   canvas.height = Math.ceil(v.height);
@@ -120,6 +120,31 @@ export async function compressPdf(blob, { level, from = 1, to, onProgress, signa
     canvas.width = canvas.height = 0;
   }
   return new Blob([await out.save()], { type: 'application/pdf' });
+}
+
+// نسخة خفيفة للرفع بس: الملفات المتصوّرة (صور تقيلة) بتتحول لصور 2000 بكسل
+// Gemini أصلًا بيصغّر الصفحات قبل ما يقراها، فالدقة مش بتقل لكن الرفع بيبقى أسرع بكتير
+export const HEAVY_PAGE_BYTES = 350 * 1024;
+export async function optimizeForUpload(blob, pages, { onProgress, signal } = {}) {
+  if (!pages || blob.size / pages < HEAVY_PAGE_BYTES) return null; // ملف نصي خفيف أصلًا
+  const src = await openPdf(blob);
+  const out = await PDFDocument.create();
+  const canvas = document.createElement('canvas');
+  canvas.dir = 'ltr';
+  try {
+    for (let n = 1; n <= src.numPages; n++) {
+      abortIf(signal);
+      const r = await renderToJpeg(await src.getPage(n), 220, 0.72, canvas, 2000);
+      const img = await out.embedJpg(r.bytes);
+      out.addPage([r.width, r.height]).drawImage(img, { x: 0, y: 0, width: r.width, height: r.height });
+      onProgress?.(n / src.numPages);
+    }
+  } finally {
+    await src.destroy();
+    canvas.width = canvas.height = 0;
+  }
+  const res = new Blob([await out.save()], { type: 'application/pdf' });
+  return res.size < blob.size * 0.7 ? res : null; // لو الفرق صغير نرفع الأصلي
 }
 
 // قص صفحات معينة بدون أي فقد في الجودة

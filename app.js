@@ -6,10 +6,9 @@ import { md, esc } from './md.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
-const DEFAULT_MODEL = 'gemini-flash-latest';
 const state = {
   docs: [],
-  settings: { key: '', model: DEFAULT_MODEL },
+  settings: { key: '', model: '', speed: 'fast' },
   chat: [],
   mode: 'ask',
   pending: [], // مرفقات السؤال الحالي
@@ -107,6 +106,7 @@ async function addFiles(files) {
       }
       await db.putDoc(doc);
       state.docs.push(doc);
+      prefetch(doc);
       if (isOverLimit(doc)) toast(`"${doc.name}" أكبر من حد Gemini — استخدم زر "تصغير الملف"`, 5000);
     } catch (e) {
       toast(e.message || String(e), 6000);
@@ -140,7 +140,7 @@ function renderDocs() {
   list.innerHTML = state.docs
     .map((d) => {
       const over = isOverLimit(d);
-      const badge = d.type === 'pdf' ? (over ? '<span class="badge bad">أكبر من حد Gemini</span>' : '<span class="badge ok">جاهز</span>') : '<span class="badge">صورة</span>';
+      const badge = over ? '<span class="badge bad">أكبر من حد Gemini</span>' : `<span class="upstate">${upLabel(d)}</span>`;
       const thumb = d.type === 'image' ? `<img src="${thumbUrl(d)}" alt="">` : 'PDF';
       return `<article class="doc ${d.selected ? '' : 'off'}" data-id="${d.id}">
         <div class="thumb">${thumb}</div>
@@ -170,6 +170,7 @@ $('#docList').addEventListener('click', async (e) => {
     doc.selected = t.checked;
     await db.putDoc(doc);
     renderDocs();
+    prefetch(doc);
   } else if (act === 'view') openViewer(doc, 1);
   else if (act === 'shrink') openShrink(doc);
   else if (act === 'del') {
@@ -197,6 +198,7 @@ async function addDerivedDoc(src, blob, suffix) {
   };
   await db.putDoc(doc);
   state.docs.push(doc);
+  prefetch(doc);
   return doc;
 }
 
@@ -710,54 +712,123 @@ function setBusy(b) {
     : '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z" transform="scale(-1,1) translate(-24,0)"/></svg>';
 }
 
-// رفع الملفات لـ Gemini (أو استخدام النسخة المرفوعة لو لسه صالحة)
-async function prepareDocs(docs, status, signal) {
-  const parts = [];
-  for (let i = 0; i < docs.length; i++) {
-    const d = docs[i];
-    const g = d.gemini;
-    if (g && g.keyTag === keyTag() && g.expiresAt > Date.now() + 10 * 60e3) {
-      parts.push({ file_data: { mime_type: g.mime, file_uri: g.uri } });
-      continue;
-    }
-    if (signal.aborted) throw new DOMException('aborted', 'AbortError');
+/* ---------- الرفع لـ Gemini (في الخلفية) ---------- */
+// الملف بيترفع أول ما يتضاف، علشان لما تسأل يكون جاهز. والنسخة المرفوعة بتفضل صالحة 48 ساعة.
+const uploads = new Map(); // doc.id -> { promise, stage, progress, onStatus }
+
+const isUploaded = (d) => !!d._inline || (d.gemini && d.gemini.keyTag === keyTag() && d.gemini.expiresAt > Date.now() + 10 * 60e3);
+
+function upLabel(d) {
+  const j = uploads.get(d.id);
+  if (j) return `<span class="badge">⏳ ${j.stage}${j.progress ? ' ' + Math.round(j.progress * 100) + '%' : '…'}</span>`;
+  if (isUploaded(d)) return '<span class="badge ok">⚡ جاهز للأسئلة</span>';
+  if (d._upErr) return `<span class="badge warn" title="${esc(d._upErr)}">الرفع فشل — هيتعاد مع السؤال</span>`;
+  return d.type === 'image' ? '<span class="badge">صورة</span>' : '';
+}
+
+function renderUpState(d) {
+  const el = document.querySelector(`.doc[data-id="${d.id}"] .upstate`);
+  if (el) el.innerHTML = upLabel(d);
+}
+
+function prefetch(d) {
+  if (!state.settings.key || !d.selected || isOverLimit(d) || isUploaded(d) || !navigator.onLine) return;
+  ensureUploaded(d).catch(() => {});
+}
+
+function ensureUploaded(d) {
+  if (isUploaded(d)) return Promise.resolve();
+  if (uploads.has(d.id)) return uploads.get(d.id).promise;
+  const job = { stage: 'بيجهّز', progress: 0 };
+  let last = 0;
+  const notify = (force) => {
+    const now = Date.now();
+    if (!force && now - last < 250) return;
+    last = now;
+    renderUpState(d);
+    job.onStatus?.();
+  };
+  uploads.set(d.id, job);
+  job.promise = (async () => {
     let blob = d.blob;
+    let mime = d.mime;
     let stamped = false;
+    let light = false;
     if (d.type === 'pdf') {
-      status(`بيرقّم صفحات "${d.name}"…`);
+      job.stage = 'بيخفّف';
+      notify(true);
       try {
-        blob = await P.stampPdf(d.blob);
+        const o = await P.optimizeForUpload(d.blob, d.pages, { onProgress: (p) => ((job.progress = p), notify()) });
+        if (o) [blob, light] = [o, true];
+      } catch (e) {
+        console.warn('optimize failed', e);
+      }
+      job.stage = 'بيرقّم الصفحات';
+      job.progress = 0;
+      notify(true);
+      try {
+        blob = await P.stampPdf(blob);
         stamped = true;
       } catch (e) {
         console.warn('stamp failed', e);
-        blob = d.blob;
       }
+    } else if (d.size > 1.5 * MB) {
+      try {
+        blob = (await P.compressImage(d.blob, 2000, 0.8)).blob;
+        mime = 'image/jpeg';
+      } catch {}
     }
-    const label = docs.length > 1 ? ` (${i + 1}/${docs.length})` : '';
-    status(`بيرفع "${d.name}"${label}…`);
+    job.stage = 'بيرفع';
+    job.progress = 0;
+    notify(true);
     try {
-      const up = await G.uploadFile(state.settings.key, blob, d.mime, d.name, (p) => status(`بيرفع "${d.name}"${label} — ${Math.round(p * 100)}%`));
-      d.gemini = { ...up, keyTag: keyTag(), stamped };
+      const up = await G.uploadFile(state.settings.key, blob, mime, d.name, (p) => ((job.progress = p), notify()));
+      d.gemini = { ...up, keyTag: keyTag(), stamped, light };
+      d._upErr = null;
       await db.putDoc(d);
-      parts.push({ file_data: { mime_type: up.mime, file_uri: up.uri } });
     } catch (e) {
       // لو المتصفح منع رابط الرفع، نبعت الملف الصغير مباشرة مع السؤال
-      if (e.message === 'NO_UPLOAD_URL' && blob.size < 15 * MB) {
-        d.gemini = null;
-        d._inlineStamped = stamped;
-        parts.push(await inlinePart(blob, d.mime));
-      } else if (e.message === 'NO_UPLOAD_URL') {
-        throw new Error('مقدرتش أرفع الملف الكبير من المتصفح ده. جرّب Chrome، أو صغّر الملف لأقل من 15 ميجا.');
-      } else throw e;
+      if (e.message === 'NO_UPLOAD_URL' && blob.size < 15 * MB) d._inline = { blob, mime, stamped };
+      else if (e.message === 'NO_UPLOAD_URL') throw new Error('مقدرتش أرفع الملف الكبير من المتصفح ده. جرّب Chrome، أو صغّر الملف لأقل من 15 ميجا.');
+      else throw e;
     }
+  })()
+    .catch((e) => {
+      d._upErr = e.message || String(e);
+      throw e;
+    })
+    .finally(() => {
+      uploads.delete(d.id);
+      renderUpState(d);
+    });
+  return job.promise;
+}
+
+async function prepareDocs(docs, status, signal) {
+  const pending = docs.filter((d) => !isUploaded(d));
+  if (pending.length) {
+    const promises = pending.map((d) => ensureUploaded(d));
+    const show = () => {
+      const jobs = pending.map((d) => uploads.get(d.id)).filter(Boolean);
+      if (!jobs.length) return;
+      const pct = Math.round((jobs.reduce((s, j) => s + (j.stage === 'بيرفع' ? 0.3 + 0.7 * j.progress : 0.3 * j.progress), 0) / pending.length) * 100);
+      status(`${jobs[0].stage} ${pending.length > 1 ? `${pending.length} ملفات` : `"${pending[0].name}"`} — ${pct}%`);
+    };
+    pending.forEach((d) => {
+      const j = uploads.get(d.id);
+      if (j) j.onStatus = show;
+    });
+    show();
+    await Promise.all(promises);
   }
-  return parts;
+  if (signal.aborted) throw new DOMException('aborted', 'AbortError');
+  return Promise.all(docs.map((d) => (d._inline ? inlinePart(d._inline.blob, d._inline.mime) : { file_data: { mime_type: d.gemini.mime, file_uri: d.gemini.uri } })));
 }
 
 function buildContents({ docs, fileParts, history, text, attParts, mode }) {
   const intro = [{ text: `المستندات المرجعية (${docs.length}):` }];
   docs.forEach((d, i) => {
-    const stamped = d.gemini?.stamped || d._inlineStamped;
+    const stamped = d._inline ? d._inline.stamped : d.gemini?.stamped;
     const desc = d.type === 'pdf' ? `PDF، ${d.pages} صفحة${stamped ? '، وعلى كل صفحة ختم أحمر [p N] في الركن السفلي = رقم الصفحة في الملف' : ''}` : 'صورة';
     intro.push({ text: `\n=== الملف ${i + 1}: «${d.name}» — ${desc} ===` });
     intro.push(fileParts[i]);
@@ -789,7 +860,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     final.push(...attParts);
   }
   if (mode === 'locate') {
-    const anyStamped = docs.some((d) => d.gemini?.stamped || d._inlineStamped);
+    const anyStamped = docs.some((d) => (d._inline ? d._inline.stamped : d.gemini?.stamped));
     final.push({ text: locatePrompt(text, anyStamped) });
   } else {
     final.push({ text: text || 'حل كل الأسئلة اللي في المرفق بالاعتماد على المستندات المرجعية بس.' });
@@ -874,9 +945,10 @@ async function send() {
     // لو الموديل مشغول (503) أو خلص حده المجاني (429) أو اتلغى (404) أو علّق، نجرب موديل تاني تلقائيًا
     const tried = new Set();
     // لو الموديل الأساسي فشل من شوية، نبدأ بالبديل اللي اشتغل علشان منستناش تاني
-    const sticky = state.fallback && Date.now() - state.fallback.at < 10 * 60e3 && state.fallback.from === state.settings.model;
-    let model = sticky ? state.fallback.to : state.settings.model;
-    if (sticky) tried.add(state.settings.model);
+    const primary = primaryModel();
+    const sticky = state.fallback && Date.now() - state.fallback.at < 30 * 60e3 && state.fallback.from === primary;
+    let model = sticky ? state.fallback.to : primary;
+    if (sticky) tried.add(primary);
     for (;;) {
       tried.add(model);
       try {
@@ -888,7 +960,7 @@ async function send() {
         const suggested = e.status === 404 ? [...e.message.matchAll(/models\/([\w.-]+)/g)].map((m) => m[1]) : [];
         const next = [...suggested, ...fallbackModels()].find((m) => !tried.has(m));
         if (!next) throw e;
-        if (e.status === 404) {
+        if (e.status === 404 && state.settings.modelChosen && model === state.settings.model) {
           state.settings.model = next;
           $('#model').value = next;
           await saveSettings();
@@ -897,9 +969,9 @@ async function send() {
         model = next;
       }
     }
-    if (model !== state.settings.model) {
-      state.fallback = { from: state.settings.model, to: model, at: Date.now() };
-      modelMsg.text += `\n\n_(اتجاوب بموديل ${model} لأن الموديل الأساسي ${state.settings.model} كان مشغول)_`;
+    if (model !== primary) {
+      state.fallback = { from: primary, to: model, at: Date.now() };
+      modelMsg.text += `\n\n_(اتجاوب بموديل ${model} لأن الموديل الأساسي ${primary} كان مشغول)_`;
     } else state.fallback = null;
     fillModel(mEl, modelMsg);
 
@@ -912,7 +984,7 @@ async function send() {
       let timer = setTimeout(() => {
         timedOut = true;
         att.abort();
-      }, mode === 'locate' ? 120e3 : 60e3);
+      }, mode === 'locate' ? 60e3 : 25e3);
       try {
         if (mode === 'locate') {
           status('بيدوّر على العناوين في الملفات…');
@@ -968,29 +1040,51 @@ async function send() {
 }
 
 /* ---------- الإعدادات ---------- */
-function pickDefaultModel(models) {
-  const ids = models.map((m) => m.id);
-  // لو المستخدم اختار موديل بنفسه نسيبه، وإلا نختار أحدث موديل flash ثابت
-  if (state.settings.modelChosen && ids.includes(state.settings.model)) return state.settings.model;
-  const flash = ids
-    .filter((id) => /^gemini-[\d.]+-flash$/.test(id))
-    .sort((a, b) => parseFloat(b.split('-')[1]) - parseFloat(a.split('-')[1]));
-  return flash[0] || (ids.includes('gemini-flash-latest') ? 'gemini-flash-latest' : ids[0]) || DEFAULT_MODEL;
+const modelVer = (id) => parseFloat(id.split('-')[1]) || 0;
+const modelIds = () => state.settings.modelIds || [];
+const flashModels = () => modelIds().filter((id) => /^gemini-[\d.]+-flash$/.test(id)).sort((a, b) => modelVer(b) - modelVer(a));
+const liteModels = () => modelIds().filter((id) => /^gemini-[\d.]+-flash-lite$/.test(id)).sort((a, b) => modelVer(b) - modelVer(a));
+
+// السريع = أحدث flash-lite (بيرد في ثواني)، والأدق = أحدث flash (أبطأ وساعات مزحوم)
+function primaryModel() {
+  if (state.settings.modelChosen && state.settings.model) return state.settings.model;
+  return state.settings.speed === 'accurate'
+    ? flashModels()[0] || 'gemini-flash-latest'
+    : liteModels()[0] || 'gemini-flash-lite-latest';
 }
 
-// ترتيب الموديلات البديلة: أحدث flash، وبعدين أحدث flash-lite (الأخف والأقل زحمة)
 function fallbackModels() {
-  const ids = (state.models || []).map((m) => m.id);
-  const ver = (id) => parseFloat(id.split('-')[1]) || 0;
-  const flash = ids.filter((id) => /^gemini-[\d.]+-flash$/.test(id)).sort((a, b) => ver(b) - ver(a));
-  const lite = ids.filter((id) => /^gemini-[\d.]+-flash-lite$/.test(id)).sort((a, b) => ver(b) - ver(a));
-  return [...flash.slice(0, 2), ...lite.slice(0, 2), 'gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const F = flashModels().slice(0, 2);
+  const L = liteModels().slice(0, 2);
+  return state.settings.speed === 'accurate'
+    ? [...F, ...L, 'gemini-flash-lite-latest', 'gemini-flash-latest']
+    : [...L, ...F, 'gemini-flash-lite-latest', 'gemini-flash-latest'];
 }
 
 function fillModelList(models) {
   state.models = models;
+  state.settings.modelIds = models.map((m) => m.id);
   $('#modelList').innerHTML = models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+  renderModelInfo();
 }
+
+function renderModelInfo() {
+  $$('input[name=speed]').forEach((r) => (r.checked = r.value === (state.settings.speed || 'fast')));
+  $('#modelInfo').textContent = state.settings.modelChosen
+    ? `بيستخدم الموديل اللي اخترته: ${state.settings.model}`
+    : `الموديل المستخدم دلوقتي: ${primaryModel()}`;
+  $('#resetModel').hidden = !state.settings.modelChosen;
+}
+
+$$('input[name=speed]').forEach((r) =>
+  r.addEventListener('change', async () => {
+    state.settings.speed = r.value;
+    state.settings.modelChosen = false;
+    state.fallback = null;
+    await saveSettings();
+    renderModelInfo();
+  })
+);
 
 async function saveSettings() {
   await db.set('settings', state.settings);
@@ -1011,11 +1105,10 @@ $('#saveKey').onclick = async () => {
     const models = await G.listModels(key);
     state.settings.key = key;
     fillModelList(models);
-    state.settings.model = pickDefaultModel(models);
-    $('#model').value = state.settings.model;
     await saveSettings();
-    st.textContent = `✓ المفتاح شغال — الموديل: ${state.settings.model}`;
+    st.textContent = `✓ المفتاح شغال — الموديل: ${primaryModel()}`;
     toast('تمام! المفتاح اتحفظ');
+    state.docs.forEach(prefetch);
   } catch (e) {
     st.textContent = '✗ ' + (e.message || e);
   }
@@ -1026,8 +1119,18 @@ $('#saveModel').onclick = async () => {
   if (!m) return;
   state.settings.model = m;
   state.settings.modelChosen = true;
+  state.fallback = null;
   await saveSettings();
+  renderModelInfo();
   toast('الموديل اتحفظ: ' + m);
+};
+
+$('#resetModel').onclick = async () => {
+  state.settings.modelChosen = false;
+  $('#model').value = '';
+  await saveSettings();
+  renderModelInfo();
+  toast('رجع للاختيار التلقائي');
 };
 
 async function renderStorage() {
@@ -1070,14 +1173,21 @@ async function init() {
     toast('مشكلة في التخزين: ' + e.message, 6000);
   }
   $('#apiKey').value = state.settings.key || '';
-  $('#model').value = state.settings.model || DEFAULT_MODEL;
+  $('#model').value = state.settings.modelChosen ? state.settings.model : '';
   if (state.settings.key) $('#keyStatus').textContent = '✓ في مفتاح محفوظ';
   renderDocs();
+  renderModelInfo();
   setMode('ask');
   updateNet();
   if (!state.settings.key) showTab('settings');
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
-  if (state.settings.key) G.listModels(state.settings.key).then(fillModelList).catch(() => {});
+  if (state.settings.key) {
+    // نجهّز الملفات المختارة من دلوقتي علشان أول سؤال يبقى سريع
+    state.docs.forEach(prefetch);
+    G.listModels(state.settings.key)
+      .then((m) => (fillModelList(m), saveSettings()))
+      .catch(() => {});
+  }
 }
 init();
