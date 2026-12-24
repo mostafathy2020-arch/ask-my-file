@@ -210,6 +210,17 @@ textarea.edit { width: 100%; padding: 8px 12px; border: 2px solid var(--text); b
 .composer textarea { flex: 1; min-width: 0; border: 0; outline: 0; background: none; resize: none; max-height: 40vh; padding: 9px 4px; line-height: 1.7; }
 .composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .composer-row:focus-within { box-shadow: 0 0 0 3px var(--mark); }
+.mic.on { background: #c22f1b; color: #fff; }
+.voice-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-weight: 700; }
+.langs { display: flex; gap: 6px; margin-inline-start: auto; }
+.langs button { min-height: 40px; padding: 2px 14px; border: 2px solid var(--line); border-radius: 8px; background: none; font-size: .9rem; }
+.langs button[aria-pressed="true"] { background: var(--mark); border-color: var(--mark); color: var(--mark-text); }
+.bars { display: flex; align-items: center; gap: 3px; height: 24px; }
+.bars i { width: 4px; height: 100%; border-radius: 2px; background: #c22f1b; animation: talk .9s infinite ease-in-out; }
+.bars i:nth-child(2) { animation-delay: .2s; }
+.bars i:nth-child(3) { animation-delay: .4s; }
+.bars i:nth-child(4) { animation-delay: .1s; }
+@keyframes talk { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
 .send { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border: 0; border-radius: 8px; background: var(--btn); color: var(--btn-text); }
 .send.stop { background: #c22f1b; color: #fff; }
 .attach-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

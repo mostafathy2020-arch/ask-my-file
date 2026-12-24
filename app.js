@@ -88,6 +88,7 @@ const saveDoc = (d) => (state.docs.includes(d) ? db.putDoc(d) : Promise.resolve(
 
 /* ---------- التبويبات ---------- */
 function showTab(name) {
+  if (name !== 'chat') stopVoice();
   document.body.dataset.tab = name;
   $$('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   $$('.nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
@@ -1008,6 +1009,89 @@ input.addEventListener('keydown', (e) => {
     send();
   }
 });
+/* الكتابة الصوتية: المتصفح بيحوّل الكلام لنص، وبيتزوّد على اللي مكتوب */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let voice = null; // { rec, base, heard, on, again }
+$('#micBtn').hidden = !Speech;
+
+function voiceUi() {
+  const on = !!voice;
+  $('#voiceRow').hidden = !on;
+  $('#micBtn').classList.toggle('on', on);
+  $('#micBtn').setAttribute('aria-label', on ? 'وقّف الكتابة الصوتية' : 'اكتب بصوتك');
+  $$('#voiceRow [data-lang]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.lang === (state.settings.voiceLang || 'ar-EG')));
+}
+
+function listen(again = false) {
+  const v = { rec: new Speech(), base: input.value.trimEnd(), heard: false, on: true, again };
+  voice = v;
+  v.rec.lang = state.settings.voiceLang || 'ar-EG';
+  v.rec.interimResults = true;
+  v.rec.continuous = false; // الوضع المستمر بيكرر الكلام على أندرويد، فبنبدأ من جديد بعد كل جملة
+  v.rec.onresult = (e) => {
+    if (voice !== v) return;
+    const said = [...e.results].map((r) => r[0].transcript.trim()).join(' ').trim();
+    if (!said) return;
+    v.heard = true;
+    // في "مكان عنوان" كل جملة عنوان في سطر
+    input.value = v.base + (v.base ? (state.mode === 'locate' ? '\n' : ' ') : '') + said;
+    autosize();
+    input.scrollTop = input.scrollHeight;
+  };
+  v.rec.onerror = (e) => {
+    if (voice !== v || e.error === 'aborted') return;
+    v.on = false;
+    if (e.error === 'no-speech' && v.again) return; // السكوت بعد كلام معناه إنه خلّص
+    const msg = {
+      'no-speech': 'مسمعتش حاجة. اضغط على الميكروفون واتكلم',
+      'not-allowed': 'اسمح للتطبيق يستخدم الميكروفون من إعدادات الموقع في Chrome',
+      'service-not-allowed': 'الكتابة الصوتية مقفولة في المتصفح ده. جرّب من Chrome',
+      'audio-capture': 'مفيش ميكروفون شغال على الجهاز',
+      network: 'الكتابة الصوتية محتاجة نت',
+      'language-not-supported': 'اللغة دي مش متاحة للكتابة الصوتية على الجهاز ده',
+    }[e.error];
+    toast(msg || 'الكتابة الصوتية وقفت. جرّب تاني', 5000);
+  };
+  v.rec.onend = () => {
+    if (voice !== v) return;
+    if (v.on && v.heard) return listen(true);
+    voice = null;
+    voiceUi();
+  };
+  try {
+    v.rec.start();
+  } catch {
+    voice = null;
+    toast('الكتابة الصوتية مش راضية تبدأ. جرّب تاني');
+  }
+  voiceUi();
+}
+
+// بيوقف فورًا وأي كلام يوصل بعدها بيتساب
+function stopVoice() {
+  const v = voice;
+  if (!v) return;
+  voice = null;
+  v.rec.abort();
+  voiceUi();
+}
+
+$('#micBtn').addEventListener('click', () => {
+  if (!voice) return listen();
+  voice.on = false;
+  voice.rec.stop(); // بيكمّل آخر كلمة وبعدين يقفل
+});
+$('#voiceRow').addEventListener('click', (e) => {
+  const lang = e.target.closest('[data-lang]')?.dataset.lang;
+  if (!lang) return;
+  state.settings.voiceLang = lang;
+  saveSettings();
+  stopVoice();
+  listen();
+});
+input.addEventListener('input', stopVoice); // لو كتب بإيده
+document.addEventListener('visibilitychange', () => document.hidden && stopVoice());
+
 $('#composer').addEventListener('submit', (e) => {
   e.preventDefault();
   send();
@@ -1240,6 +1324,7 @@ function readyDocs() {
 async function send() {
   if (state.busy) return runs.get(state.cur).ctrl.abort();
   if ($('.editing')) return toast('احفظ التعديل المفتوح الأول');
+  stopVoice();
   const text = input.value.trim();
   const atts = state.pending.slice();
   if (!text && !atts.length) return;

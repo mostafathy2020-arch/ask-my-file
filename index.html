@@ -49,12 +49,17 @@
       <div id="messages" class="messages wrap"></div>
       <form id="composer" class="composer"><div class="wrap">
         <div id="attachRow" class="attach-row" hidden></div>
+        <div id="voiceRow" class="voice-row" hidden>
+          <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span role="status">سامعك، اتكلم</span>
+          <span class="langs"><button type="button" data-lang="ar-EG">عربي</button><button type="button" data-lang="en-US">English</button></span>
+        </div>
         <div class="composer-row">
           <label class="icon-btn" title="أرفق صورة أو PDF فيه الأسئلة">
             <input type="file" id="qAttach" accept="image/*,application/pdf" multiple hidden>
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="أرفق ورقة الأسئلة"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.4"/></svg>
           </label>
           <textarea id="input" rows="1" dir="auto" aria-label="اكتب سؤالك"></textarea>
+          <button id="micBtn" class="icon-btn mic" type="button" aria-label="اكتب بصوتك" hidden><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
           <button id="sendBtn" class="send" type="submit" aria-label="إرسال"></button>
         </div>
       </div></form>
