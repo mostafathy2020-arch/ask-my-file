@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#ffc22e" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#2b2656" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="ابعت ملفات PDF أو صور واسأل عنها. الإجابة من ملفاتك بس">
+  <title>اسأل ملفك</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preload" href="fonts/lalezar-ar.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/pdf-lib.min.js" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body data-tab="files">
+  <header class="top"><div class="wrap"><h1>اسأل ملفك</h1><span id="netBadge" class="offline" hidden>مفيش نت</span></div></header>
+
+  <main>
+    <section id="tab-files" class="tab active" aria-label="الملفات">
+      <div class="wall" id="dropzone">
+        <div class="wrap"><p id="shelfNote" class="wall-note"></p></div>
+        <div id="shelf" class="shelf"></div>
+      </div>
+      <div class="wrap">
+        <div id="docBusy" class="busy" hidden></div>
+        <div id="docList"></div>
+        <button id="goChat" class="btn go block" hidden></button>
+      </div>
+    </section>
+
+    <section id="tab-chat" class="tab" aria-label="المحادثة">
+      <div class="chat-bar"><div class="wrap">
+        <div class="line">
+          <div class="segmented">
+            <button data-mode="ask" class="on">سؤال</button>
+            <button data-mode="locate">مكان عنوان</button>
+          </div>
+          <div class="bar-btns">
+            <button id="exportPdf">احفظ PDF</button>
+            <button id="newChat">شات جديد</button>
+          </div>
+        </div>
+        <div id="chatDocs" class="chat-docs"></div>
+      </div></div>
+      <div id="messages" class="messages wrap"></div>
+      <form id="composer" class="composer"><div class="wrap">
+        <div id="attachRow" class="attach-row" hidden></div>
+        <div class="composer-row">
+          <label class="icon-btn" title="أرفق صورة أو PDF فيه الأسئلة">
+            <input type="file" id="qAttach" accept="image/*,application/pdf" multiple hidden>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="أرفق ورقة الأسئلة"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.4"/></svg>
+          </label>
+          <textarea id="input" rows="1" dir="auto" aria-label="اكتب سؤالك"></textarea>
+          <button id="sendBtn" class="send" type="submit" aria-label="إرسال"></button>
+        </div>
+      </div></form>
+    </section>
+
+    <section id="tab-settings" class="tab" aria-label="الإعدادات">
+      <div class="wrap">
+        <div class="block-set">
+          <h2>مفتاح Gemini</h2>
+          <ol class="steps">
+            <li>افتح <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> وسجّل بحساب جوجل.</li>
+            <li>اضغط <b>Create API key</b> وانسخ المفتاح.</li>
+            <li>الصقه هنا واضغط حفظ.</li>
+          </ol>
+          <div class="field">
+            <input id="apiKey" type="password" autocomplete="off" spellcheck="false" dir="ltr" aria-label="مفتاح Gemini" placeholder="الصق المفتاح هنا">
+            <button id="toggleKey" class="btn ghost small" type="button">إظهار</button>
+          </div>
+          <div class="row"><button id="saveKey" class="btn">حفظ وتجربة</button><span id="keyStatus" class="muted" role="status"></span></div>
+          <p class="muted small" style="margin-top:10px">المفتاح بيتحفظ على موبايلك بس، وبيتبعت لجوجل مباشرة.</p>
+        </div>
+        <div class="block-set">
+          <h2>طريقة الإجابة</h2>
+          <div class="opts">
+            <label class="opt"><input type="radio" name="speed" value="fast" checked> <span><b>سريعة</b><br><span class="small muted">بترد في ثواني، ومناسبة لأغلب الأسئلة</span></span></label>
+            <label class="opt"><input type="radio" name="speed" value="accurate"> <span><b>أدق</b><br><span class="small muted">أبطأ. ولو الخدمة مزحومة بترجع للسريعة لوحدها</span></span></label>
+          </div>
+          <details>
+            <summary class="muted small">إعداد متقدم: موديل معيّن</summary>
+            <p id="modelInfo" class="muted small"></p>
+            <input id="model" type="text" list="modelList" dir="ltr" spellcheck="false" aria-label="اسم الموديل">
+            <datalist id="modelList"></datalist>
+            <div class="row">
+              <button id="saveModel" class="btn ghost small">استخدم الموديل ده</button>
+              <button id="resetModel" class="btn ghost small" hidden>رجوع للتلقائي</button>
+            </div>
+          </details>
+        </div>
+        <div class="block-set" style="border:0">
+          <h2>التخزين</h2>
+          <p id="storageInfo" class="muted"></p>
+          <button id="clearAll" class="btn danger" style="padding-inline:0">امسح كل الملفات والمحادثات</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="nav"><div class="wrap">
+    <button data-tab="files" class="on">الرف</button>
+    <button data-tab="chat">اسأل</button>
+    <button data-tab="settings">الإعدادات</button>
+  </div></nav>
+
+  <dialog id="shrinkDlg" class="sheet">
+    <form method="dialog" class="sheet-head"><h2>تصغير الملف</h2><button class="icon-btn" aria-label="إغلاق">✕</button></form>
+    <div id="shrinkBody"></div>
+  </dialog>
+
+  <dialog id="pdfDlg" class="sheet">
+    <form method="dialog" class="sheet-head"><h2>الشات في PDF</h2><button class="icon-btn" aria-label="إغلاق">✕</button></form>
+    <div id="pdfBody"></div>
+  </dialog>
+
+  <dialog id="viewerDlg" class="viewer">
+    <div class="viewer-head"><button id="vClose" class="icon-btn" aria-label="إغلاق">✕</button><span id="vTitle" class="ellipsis"></span></div>
+    <div id="vScroll" class="viewer-body"><canvas id="vCanvas" dir="ltr"></canvas><img id="vImg" alt="" hidden></div>
+    <div class="viewer-foot">
+      <button id="vPrev" class="btn ghost small">السابقة</button>
+      <span>صفحة <input id="vPage" type="number" min="1" inputmode="numeric" aria-label="رقم الصفحة"> من <span id="vTotal"></span></span>
+      <button id="vNext" class="btn ghost small">التالية</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
