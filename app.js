@@ -1,7 +1,8 @@
 import { db } from './db.js';
 import * as G from './gemini.js';
 import * as P from './pdftools.js';
-import { md, esc } from './md.js';
+import { md, esc, dirOf, cleanName, citesToNames, citesToNumbers, dropNotes, plainAnswer } from './md.js';
+import { chatToPdf } from './export.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -13,6 +14,7 @@ const state = {
   mode: 'ask',
   pending: [], // مرفقات السؤال الحالي
   busy: false,
+  openId: null, // الكتاب المفتوح تفاصيله تحت الرف
   ctrl: null,
 };
 
@@ -20,6 +22,7 @@ const state = {
 const MB = 1024 * 1024;
 const fmtSize = (b) => (!b ? '0' : b < MB ? Math.max(1, Math.round(b / 1024)) + ' ك.ب' : (b / MB).toFixed(b < 10 * MB ? 1 : 0) + ' ميجا');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pagesLabel = (n) => (n === 1 ? 'صفحة واحدة' : n === 2 ? 'صفحتين' : `${n} ${n % 100 >= 3 && n % 100 <= 10 ? 'صفحات' : 'صفحة'}`);
 const keyTag = () => state.settings.key.slice(-6);
 const stripExt = (n) => n.replace(/\.[^.]+$/, '');
 
@@ -48,12 +51,27 @@ function thumbUrl(doc) {
   return thumbs.get(doc.id);
 }
 
-const isOverLimit = (d) => d.type === 'pdf' && (d.size > P.LIMIT_BYTES || d.pages > P.LIMIT_PAGES);
+// الملفات المتصوّرة التقيلة بتتخفف لوحدها قبل الرفع، فحجمها الأصلي مش عائق
+const isOverLimit = (d) => d.type === 'pdf' && (d.pages > P.LIMIT_PAGES || (d.size > P.LIMIT_BYTES && d.size / d.pages < P.HEAVY_PAGE_BYTES));
+
+// ألوان كعوب الكتب (كلها بتقبل كتابة بيضا)
+const SPINES = ['#d03a20', '#2f4be0', '#0b7f58', '#b8246a', '#6b35c9', '#0e6786', '#8a4b12'];
+function colorOf(d) {
+  if (d.color == null) {
+    const used = SPINES.map((_, i) => state.docs.filter((x) => x !== d && x.color === i).length);
+    d.color = used.indexOf(Math.min(...used));
+  }
+  return SPINES[d.color];
+}
+const SPIN = '<span class="spinner" aria-hidden="true"><i></i><i></i><i></i></span>';
+// الملف ممكن يتمسح والرفع لسه شغال: منرجّعوش للتخزين
+const saveDoc = (d) => (state.docs.includes(d) ? db.putDoc(d) : Promise.resolve());
 
 /* ---------- التبويبات ---------- */
 function showTab(name) {
+  document.body.dataset.tab = name;
   $$('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
-  $$('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  $$('.nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   if (name === 'chat') {
     renderChatDocs();
     // أثناء كتابة الإجابة منعيدش رسم المحادثة علشان الرد الشغال ميضيعش
@@ -62,14 +80,14 @@ function showTab(name) {
   if (name === 'settings') renderStorage();
   window.scrollTo(0, name === 'chat' ? document.body.scrollHeight : 0);
 }
-$$('.tabbar button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+$$('.nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 $('#goChat').addEventListener('click', () => showTab('chat'));
 
 /* ---------- إضافة الملفات ---------- */
 function setDocBusy(msg) {
   const el = $('#docBusy');
   el.hidden = !msg;
-  if (msg) el.innerHTML = `<div class="status row" style="margin:0"><span class="spinner"></span><span>${esc(msg)}</span></div>`;
+  if (msg) el.innerHTML = `<div class="status row" style="margin:0">${SPIN}<span>${esc(msg)}</span></div>`;
 }
 
 async function addFiles(files) {
@@ -106,6 +124,9 @@ async function addFiles(files) {
       }
       await db.putDoc(doc);
       state.docs.push(doc);
+      state.openId = doc.id;
+      state.newId = doc.id;
+      renderDocs();
       prefetch(doc);
       if (isOverLimit(doc)) toast(`"${doc.name}" أكبر من حد Gemini — استخدم زر "تصغير الملف"`, 5000);
     } catch (e) {
@@ -116,7 +137,7 @@ async function addFiles(files) {
   renderDocs();
 }
 
-$('#fileInput').addEventListener('change', (e) => {
+$('#shelf').addEventListener('change', (e) => {
   addFiles([...e.target.files]);
   e.target.value = '';
 });
@@ -133,32 +154,53 @@ dz.addEventListener('drop', (e) => {
 });
 
 /* ---------- قائمة الملفات ---------- */
-function renderDocs() {
-  const list = $('#docList');
-  $('#docsEmpty').hidden = state.docs.length > 0;
-  $('#goChat').hidden = !state.docs.some((d) => d.selected);
-  list.innerHTML = state.docs
-    .map((d) => {
-      const over = isOverLimit(d);
-      const badge = over ? '<span class="badge bad">أكبر من حد Gemini</span>' : `<span class="upstate">${upLabel(d)}</span>`;
-      const thumb = d.type === 'image' ? `<img src="${thumbUrl(d)}" alt="">` : 'PDF';
-      return `<article class="doc ${d.selected ? '' : 'off'}" data-id="${d.id}">
-        <div class="thumb">${thumb}</div>
-        <div>
-          <div class="name">${esc(d.name)}</div>
-          <div class="meta"><span>${fmtSize(d.size)}</span>${d.type === 'pdf' ? `<span>· ${d.pages} صفحة</span>` : ''}${badge}</div>
-        </div>
-        <div class="actions">
-          <label class="switch"><input type="checkbox" data-act="toggle" ${d.selected ? 'checked' : ''}> استخدمه في الأسئلة</label>
-          <span class="spacer"></span>
-          <button class="btn ghost small" data-act="view">عرض</button>
-          <button class="btn ${over ? 'primary' : 'ghost'} small" data-act="shrink">تصغير الملف</button>
-          <button class="btn danger small" data-act="del" aria-label="حذف">حذف</button>
-        </div>
-      </article>`;
-    })
-    .join('');
+function spineHtml(d, i) {
+  const img = d.type === 'image';
+  const w = img ? 74 : Math.round(44 + Math.min(34, Math.log2(d.pages + 1) * 4));
+  const h = 158 + ((i * 37) % 5) * 9;
+  const cls = ['spine', d.selected && 'on', d.id === state.openId && 'open', img && 'photo', d.id === state.newId && 'new'].filter(Boolean).join(' ');
+  return `<button class="${cls}" data-id="${d.id}" style="--c:${colorOf(d)};--w:${w}px;--h:${h}px" aria-label="${esc(d.name)}${d.selected ? '، مختار' : ''}">
+    <span class="title">${img ? `<img src="${thumbUrl(d)}" alt="">` : `<span dir="auto">${esc(stripExt(d.name))}</span>`}</span>
+    <span class="pp">${img ? 'صورة' : d.pages + ' ص'}</span><span class="load" hidden></span></button>`;
 }
+
+function renderDocs() {
+  const sel = state.docs.filter((d) => d.selected);
+  if (!state.docs.some((d) => d.id === state.openId)) state.openId = state.docs[state.docs.length - 1]?.id ?? null;
+  const shelf = $('#shelf');
+  const x = shelf.scrollLeft;
+  shelf.innerHTML =
+    `<label class="add"><input type="file" multiple accept="application/pdf,image/*"><b>+</b>ضيف PDF<br>أو صور</label>` + state.docs.map(spineHtml).join('');
+  shelf.scrollLeft = x;
+  if (state.newId) shelf.querySelector('.spine.new')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  state.newId = null;
+  $('#shelfNote').textContent = state.docs.length
+    ? 'الكتاب الملوّن الطالع لفوق هو اللي بنجاوب منه. اضغط على أي كتاب تشوف تفاصيله.'
+    : 'حط كتبك وملازمك على الرف، واسأل فيها بالعربي أو بالإنجليزي. الإجابة من ملفاتك بس.';
+  $('#goChat').hidden = !sel.length;
+  $('#goChat').textContent = sel.length === 1 ? 'اسأل في الكتاب ده' : sel.length === 2 ? 'اسأل في الملفين' : `اسأل في ${sel.length} ملفات`;
+  const d = state.docs.find((x) => x.id === state.openId);
+  $('#docList').innerHTML = d
+    ? `<article class="doc" data-id="${d.id}" style="--c:${colorOf(d)}">
+        <div class="name" dir="auto">${esc(stripExt(d.name))}</div>
+        <div class="meta"><span>${d.type === 'pdf' ? pagesLabel(d.pages) : 'صورة'}</span><span>${fmtSize(d.size)}</span><span class="upstate">${upLabel(d)}</span></div>
+        <label class="switch"><input type="checkbox" data-act="toggle" ${d.selected ? 'checked' : ''}> جاوب من الملف ده</label>
+        <div class="actions">
+          <button class="btn ghost small" data-act="view">افتحه</button>
+          <button class="btn ${isOverLimit(d) ? '' : 'ghost'} small" data-act="shrink">صغّر حجمه</button>
+          <button class="btn danger small" data-act="del">احذفه</button>
+        </div>
+      </article>`
+    : '';
+  state.docs.forEach(renderUpState);
+}
+
+$('#shelf').addEventListener('click', (e) => {
+  const b = e.target.closest('.spine');
+  if (!b) return;
+  state.openId = b.dataset.id;
+  renderDocs();
+});
 
 $('#docList').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-act]');
@@ -168,8 +210,8 @@ $('#docList').addEventListener('click', async (e) => {
   const act = t.dataset.act;
   if (act === 'toggle') {
     doc.selected = t.checked;
-    await db.putDoc(doc);
     renderDocs();
+    await saveDoc(doc);
     prefetch(doc);
   } else if (act === 'view') openViewer(doc, 1);
   else if (act === 'shrink') openShrink(doc);
@@ -198,6 +240,7 @@ async function addDerivedDoc(src, blob, suffix) {
   };
   await db.putDoc(doc);
   state.docs.push(doc);
+  state.openId = state.newId = doc.id;
   prefetch(doc);
   return doc;
 }
@@ -216,20 +259,21 @@ function openShrink(doc) {
         <label class="opt"><input type="radio" name="isz" value="1600"> متوسط — 1600 بكسل</label>
         <label class="opt"><input type="radio" name="isz" value="1200"> قوي — 1200 بكسل</label>
       </div>
-      <button class="btn primary block" id="doImg">صغّر الصورة</button>`;
+      <button class="btn block" id="doImg">صغّر الصورة</button>`;
     $('#doImg').onclick = async () => {
       const side = +body.querySelector('input[name=isz]:checked').value;
       const r = await P.compressImage(doc.blob, side, side >= 2048 ? 0.8 : 0.7);
       doc.blob = r.blob;
       doc.mime = 'image/jpeg';
       doc.size = r.blob.size;
-      doc.gemini = null;
+      doc.gemini = doc._inline = null;
       if (thumbs.has(doc.id)) URL.revokeObjectURL(thumbs.get(doc.id));
       thumbs.delete(doc.id);
-      await db.putDoc(doc);
+      await saveDoc(doc);
       renderDocs();
       dlg.close();
       toast(`الصورة بقت ${fmtSize(doc.size)}`);
+      prefetch(doc);
     };
     dlg.showModal();
     return;
@@ -244,8 +288,8 @@ function openShrink(doc) {
     </div>
     <p class="${over ? '' : 'muted'}">${
       over
-        ? '⚠️ الملف ده أكبر من اللي Gemini يقدر يقراه مرة واحدة. اختار طريقة من دول:'
-        : '✓ الملف في حدود Gemini. التصغير اختياري — بيسرّع الرفع ويوفر مساحة.'
+        ? 'الملف ده أكبر من اللي Gemini يقدر يقراه مرة واحدة. اختار طريقة من دول:'
+        : 'الملف في حدود Gemini. التصغير اختياري — بيسرّع الرفع ويوفر مساحة.'
     }</p>
 
     <section>
@@ -267,7 +311,7 @@ function openShrink(doc) {
       <div class="row" style="margin-top:0">
         <button class="btn ghost small" id="doEstimate">احسب الحجم المتوقع</button>
       </div>
-      <button class="btn primary block" id="doCompress">ابدأ الضغط</button>
+      <button class="btn block" id="doCompress">ابدأ الضغط</button>
     </section>
 
     <section>
@@ -463,16 +507,19 @@ const SYSTEM_PROMPT = `أنت "اسأل ملفك": مساعد بيجاوب من 
 القواعد (إلزامية):
 1) مصدرك الوحيد هو المستندات المرجعية المرفقة. ممنوع تضيف أي معلومة أو تعريف أو مثال أو رقم أو قانون من معرفتك العامة أو من النت، حتى لو متأكد منها.
 2) لو الإجابة مش موجودة في المستندات (كلها أو جزء منها) قول بوضوح: «المعلومة دي مش موجودة في الملفات اللي بعتها»، وجاوب على الجزء الموجود بس. ممنوع التخمين أو التكملة من عندك.
-3) بعد كل معلومة اذكر مصدرها كده: (اسم الملف، صفحة N). رقم الصفحة هو رقم الختم الأحمر [p N] اللي في ركن الصفحة لو موجود — مش رقم الصفحة المطبوع في الكتاب. لو الرقم المطبوع مختلف ممكن تذكره كمان: (صفحة 15 — مطبوع عليها 13). في الصور اذكر اسم الصورة.
+3) المصدر: في آخر كل فقرة أو نقطة اكتب علامة المصدر بالشكل ده بالظبط: [[رقم الملف|رقم الصفحة]] — مثال: [[1|12]]. رقم الملف هو ترتيبه في المستندات، ورقم الصفحة هو رقم الختم الأحمر [p N] اللي في ركن الصفحة (مش الرقم المطبوع في الكتاب). للصور اكتب الصفحة 1. لو نفس المصدر لكل النقط اكتبه مرة واحدة في الآخر.
+   ممنوع تكتب اسم الملف أو رقم الصفحة في الكلام نفسه بأي شكل تاني، وممنوع تعمل فقرة للمصادر أو لأرقام الصفحات، حتى لو المستخدم سأل عن الصفحة: علامة المصدر كفاية لأن التطبيق بيعرضها له.
 4) الأسئلة: لو المستخدم بعت أسئلة (مكتوبة أو في صورة/ملف مرفق مع رسالته) حلّها كلها بالترتيب ومترقمة:
    - اختيار من متعدد: الاختيار الصح + الدليل من الملف.
    - صح وغلط: الحكم + التصحيح لو غلط + الدليل.
    - مقالي: إجابة منظمة من كلام الملف.
    - مسائل: الخطوات باستخدام القوانين والطرق الموجودة في الملف بس.
    ولو سؤال مالوش إجابة في الملفات قول كده صراحة.
+   لو الأسئلة جاية في مرفق، اكتب نص كل سؤال بخط عريض قبل إجابته.
 5) المرفقات اللي مع رسالة المستخدم نفسها هي الأسئلة، مش مصدر معلومات.
-6) لو سأل عن عنوان أو موضوع: قول هو في أنهي ملف، ويبدأ من صفحة كام وينتهي صفحة كام.
-7) اكتب بالعربي الواضح والمنظم (عناوين قصيرة ونقط)، وحافظ على المصطلحات زي ما هي في الملف حتى لو بالإنجليزي. لو المستخدم كتب بلغة تانية رد بيها.`;
+6) ابدأ بالإجابة على طول من غير مقدمات زي "بناءً على الملف". اقرا كلام الصفحات بدقة، ولو الصفحة متصوّرة بالميل أو مقلوبة لفّها في ذهنك واتأكد من كل كلمة من سياقها.
+7) اللغة: المستندات ممكن تكون عربي أو إنجليزي أو الاتنين مع بعض، واقراهم كلهم بنفس الدقة. رد بلغة السؤال مش بلغة الملف: سؤال عربي = إجابة بالعربي الواضح مع كتابة المصطلح الإنجليزي بين قوسين أول مرة، وسؤال إنجليزي = الإجابة كلها بالإنجليزي (والجملة بتاعة عدم الوجود تبقى: "This isn't in the files you sent."). لو طلب ترجمة، ترجم من نص الملف بس.
+8) نسّق الإجابة: العنوان سطر لوحده بـ ## (مش نقطة)، والتفاصيل نقط بـ -، والكلمة المهمة بخط عريض. لو الإجابة سطر أو اتنين اكتبها عادي من غير عناوين. واكتب المعادلات كنص عادي من غير LaTeX.`;
 
 const LOCATE_SCHEMA = {
   type: 'OBJECT',
@@ -519,7 +566,7 @@ ${titles}
 function setMode(mode) {
   state.mode = mode;
   $$('.segmented button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
-  $('#input').placeholder = mode === 'ask' ? 'اكتب سؤالك أو أرفق صورة 📎' : 'العناوين — كل عنوان في سطر';
+  $('#input').placeholder = mode === 'ask' ? 'اكتب سؤالك' : 'كل عنوان في سطر';
   if (!state.chat.length) renderMessages();
 }
 $$('.segmented button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
@@ -527,16 +574,31 @@ $$('.segmented button').forEach((b) => b.addEventListener('click', () => setMode
 function renderChatDocs() {
   const sel = state.docs.filter((d) => d.selected);
   $('#chatDocs').innerHTML = sel.length
-    ? '<span class="muted">بيجاوب من:</span>' + sel.map((d) => `<span class="badge ${isOverLimit(d) ? 'bad' : ''}" title="${esc(d.name)}">${esc(d.name)}</span>`).join('')
-    : '<span class="badge warn">مفيش ملفات مختارة — اختار من تبويب الملفات</span>';
+    ? sel.map((d) => `<span class="ellipsis" style="--c:${colorOf(d)}">${esc(stripExt(d.name))}</span>`).join('')
+    : '<span>مفيش كتاب مختار من الرف</span>';
 }
 
 function hintCard() {
-  if (!state.settings.key) return `<div class="hint-card"><b>خطوة واحدة قبل ما تبدأ:</b> حط مفتاح Gemini المجاني من تبويب <b>الإعدادات</b>.</div>`;
-  if (!state.docs.some((d) => d.selected)) return `<div class="hint-card">أضف ملف PDF أو صور من تبويب <b>الملفات</b> الأول.</div>`;
-  return state.mode === 'ask'
-    ? `<div class="hint-card"><b>اسأل أي سؤال عن ملفاتك</b> — الإجابة هتكون من الملفات بس ومعاها رقم الصفحة (اضغط على رقم الصفحة يفتحها).<br><br>ممكن تكتب الأسئلة أو تصوّر ورقة الأسئلة وترفقها بزر 📎 وتقول "حل الأسئلة دي".</div>`
-    : `<div class="hint-card"><b>اكتب العناوين اللي بتدور عليها</b> — كل عنوان في سطر — وهقولك كل عنوان في أنهي ملف ويبدأ من صفحة كام وينتهي صفحة كام.<br><br>مثال:<br>الفصل الأول: المقدمة<br>أنواع الخلايا<br>قانون نيوتن الثاني</div>`;
+  const box = (h, p, extra = '') => `<div class="hello"><h2>${h}</h2><p class="muted">${p}</p>${extra}</div>`;
+  if (!state.settings.key) return box('ناقص خطوة واحدة', 'حط مفتاح Gemini المجاني وبعدها ابدأ اسأل.', '<button class="btn block" data-go="settings">افتح الإعدادات</button>');
+  if (!state.docs.some((d) => d.selected)) return box('الرف فاضي', 'ضيف PDF أو صور، واختار الكتاب اللي عايز تسأل فيه.', '<button class="btn block" data-go="files">افتح الرف</button>');
+  if (state.mode === 'locate') return box('بتدور على عنوان إيه؟', 'اكتب العناوين تحت، كل عنوان في سطر، وهقولك كل واحد بيبدأ وينتهي في صفحة كام.');
+  const asks = ['لخّص أهم الأفكار في نقط', 'طلّع كل التعريفات المهمة', 'اعمل 10 أسئلة امتحان بإجاباتها'];
+  return box('اسأل في كتابك', 'اكتب سؤالك، أو صوّر ورقة الأسئلة كلها بزر الكاميرا.', `<div class="asks">${asks.map((a) => `<button data-ask="${a}">${a}</button>`).join('')}</div>`);
+}
+
+// لسان المصدر: لون الكتاب + رقم الصفحة، واسم الكتاب في أول مرة بس
+function citer() {
+  const seen = new Set();
+  return (name, pages) => {
+    const doc = state.docs.find((d) => cleanName(d.name) === name);
+    const p = pages.match(/\d+/)?.[0] || 1;
+    const label = doc?.type === 'image' ? '' : `ص ${pages}`;
+    const title = seen.has(name) && label ? '' : stripExt(name);
+    seen.add(name);
+    const short = title.length > 22 ? title.slice(0, 21) + '…' : title;
+    return `<button class="cite" dir="rtl" style="--c:${doc ? colorOf(doc) : '#5b5878'}" data-cite="${doc?.id || ''}" data-p="${p}" title="${esc(stripExt(name))}">${esc([short, label].filter(Boolean).join(' · '))}</button>`;
+  };
 }
 
 function renderLocate(m) {
@@ -544,19 +606,19 @@ function renderLocate(m) {
   if (!items.length) return '<p>مقدرتش أطلع نتيجة. جرّب تكتب العناوين بشكل أوضح.</p>';
   const found = items.filter((i) => i.found).length;
   return (
-    `<p class="muted small">لقيت ${found} من ${items.length} عنوان. أرقام الصفحات حسب ترتيب صفحات الملف.</p>` +
+    `<p class="muted small">لقيت ${found} من ${items.length} عنوان. الأرقام حسب ترتيب صفحات الملف.</p>` +
     items
       .map((it) => {
         if (!it.found)
-          return `<div class="loc miss"><div class="t">✗ ${esc(it.title || '')}</div><div class="how">${esc(it.how_to_find || 'مش موجود في الملفات.')}</div></div>`;
+          return `<div class="loc miss"><div class="t">${esc(it.title || '')}</div><div class="pages">مش موجود</div><div class="how">${esc(it.how_to_find || '')}</div></div>`;
         const doc = findDoc(it.file);
         const s = it.start_page;
         const e = it.end_page;
-        const pages = s ? (e && e !== s ? `من صفحة <b>${s}</b> إلى صفحة <b>${e}</b> <span class="muted small">(${Math.abs(e - s) + 1} صفحة)</span>` : `صفحة <b>${s}</b>`) : 'الصفحة مش محددة';
+        const pages = s ? (e && e !== s ? `من صفحة <b>${s}</b> إلى صفحة <b>${e}</b> <span class="muted small">(${pagesLabel(Math.abs(e - s) + 1)})</span>` : `صفحة <b>${s}</b>`) : 'الصفحة مش محددة';
         const printed = it.printed_start ? `<div class="how">رقم الصفحة المطبوع في الكتاب: ${esc(it.printed_start)}${it.printed_end ? ' – ' + esc(it.printed_end) : ''}</div>` : '';
         const matched = it.matched_heading && it.matched_heading.trim() !== (it.title || '').trim() ? `<div class="how">مكتوب في الملف: «${esc(it.matched_heading)}»</div>` : '';
         const btns = doc && s ? `<div class="row"><button class="btn small" data-open="${doc.id}" data-p="${s}">افتح البداية</button>${e && e !== s ? `<button class="btn ghost small" data-open="${doc.id}" data-p="${e}">افتح النهاية</button>` : ''}</div>` : '';
-        return `<div class="loc"><div class="t">✓ ${esc(it.title || '')}</div>${matched}<div class="pages">${pages}</div><div class="how">📄 ${esc(it.file || doc?.name || '')}</div>${printed}${it.how_to_find ? `<div class="how">💡 ${esc(it.how_to_find)}</div>` : ''}${btns}</div>`;
+        return `<div class="loc"><div class="t">${esc(it.title || '')}</div>${matched}<div class="pages">${pages}</div><div class="how">${esc(it.file || doc?.name || '')}</div>${printed}${it.how_to_find ? `<div class="how">${esc(it.how_to_find)}</div>` : ''}${btns}</div>`;
       })
       .join('')
   );
@@ -575,10 +637,10 @@ function locateAsText(m) {
 function fillModel(el, m) {
   el.classList.toggle('error', !!m.error);
   if (m.error) {
-    el.innerHTML = `<p>⚠️ ${esc(m.text)}</p>`;
+    el.innerHTML = `<p>${esc(m.text)}</p><button class="btn ghost small" data-retry style="margin-top:10px">جرّب تاني</button>`;
     return;
   }
-  el.innerHTML = (m.mode === 'locate' && m.items ? renderLocate(m) : md(m.text)) + `<div class="tools"><button class="btn ghost small" data-copy>نسخ</button></div>`;
+  el.innerHTML = (m.mode === 'locate' && m.items ? renderLocate(m) : md(m.text, { cite: citer() })) + '<div class="tools"><button data-copy>انسخ الإجابة</button></div>';
 }
 
 function msgEl(m) {
@@ -586,9 +648,7 @@ function msgEl(m) {
   el.className = 'msg ' + (m.role === 'user' ? 'user' : 'model');
   el._msg = m;
   if (m.role === 'user') {
-    el.textContent = m.text || '';
-    if (m.mode === 'locate') el.insertAdjacentHTML('afterbegin', '<div class="att">📑 البحث عن عناوين:</div>');
-    if (m.atts?.length) el.insertAdjacentHTML('beforeend', `<div class="att">📎 ${m.atts.map(esc).join('، ')}</div>`);
+    el.innerHTML = `<div class="q-text" dir="${dirOf(m.text)}"><span>${esc(m.text || 'حل الأسئلة اللي في المرفق')}</span></div>${m.atts?.length ? `<div class="q-att">مرفق: ${m.atts.map(esc).join('، ')}</div>` : ''}`;
   } else fillModel(el, m);
   return el;
 }
@@ -598,14 +658,63 @@ function renderMessages() {
   box.innerHTML = '';
   if (!state.chat.length) {
     box.innerHTML = hintCard();
+    updateExportBtn();
     return;
   }
   state.chat.forEach((m) => box.appendChild(msgEl(m)));
+  updateExportBtn();
 }
 
-function scrollBottom() {
-  window.scrollTo({ top: document.body.scrollHeight });
+// بننزل مع الإجابة بس لو المستخدم واقف تحت (علشان يقدر يقرا فوق وهي بتتكتب)
+function scrollBottom(force) {
+  const left = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
+  if (force || left < 160) window.scrollTo({ top: document.documentElement.scrollHeight });
 }
+
+/* الشات كله في PDF: السؤال والإجابة بس */
+function chatPairs() {
+  const out = [];
+  state.chat.forEach((m, i) => {
+    const a = state.chat[i + 1];
+    if (m.role !== 'user' || a?.role !== 'model' || a.error) return;
+    const text = plainAnswer(a.text);
+    if (!text && !a.items?.length) return;
+    out.push({ q: m.text || 'أسئلة من ورقة مرفقة', a: text, items: a.mode === 'locate' ? a.items : null });
+  });
+  return out;
+}
+function updateExportBtn() {
+  $('#exportPdf').disabled = state.busy || !chatPairs().length;
+}
+
+$('#exportPdf').addEventListener('click', async () => {
+  const pairs = chatPairs();
+  if (!pairs.length) return;
+  const body = $('#pdfBody');
+  body.innerHTML = `<div class="status">${SPIN}<span>بيرتّب الأسئلة والإجابات…</span></div>`;
+  $('#pdfDlg').showModal();
+  try {
+    const { blob, pages, preview } = await chatToPdf(pairs);
+    const name = `أسئلة وإجابات ${new Date().toLocaleDateString('en-CA')}.pdf`;
+    const file = new File([blob], name, { type: 'application/pdf' });
+    body.innerHTML = `<img class="pdf-prev" src="${preview}" alt="أول صفحة من الملف">
+      <p style="text-align:center">${pairs.length === 1 ? 'سؤال واحد' : pairs.length === 2 ? 'سؤالين' : pairs.length + (pairs.length > 10 ? ' سؤال' : ' أسئلة')} في ${pagesLabel(pages)}، ${fmtSize(blob.size)}</p>
+      <button class="btn block" id="pdfSave">احفظه على الجهاز</button>
+      ${navigator.canShare?.({ files: [file] }) ? '<button class="btn ghost block" id="pdfShare">ابعته لحد</button>' : ''}`;
+    $('#pdfSave').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+      toast('اتحفظ في التنزيلات');
+    };
+    if ($('#pdfShare')) $('#pdfShare').onclick = () => navigator.share({ files: [file] }).catch(() => {});
+  } catch (e) {
+    console.error(e);
+    body.innerHTML = `<p>مقدرتش أعمل الملف: ${esc(e.message || e)}</p>`;
+  }
+});
 
 function findDoc(name, pool) {
   const docs = pool || state.docs.filter((d) => d.selected);
@@ -622,6 +731,19 @@ function findDoc(name, pool) {
 }
 
 $('#messages').addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]');
+  if (go) return showTab(go.dataset.go);
+  const sug = e.target.closest('[data-ask]');
+  if (sug) {
+    input.value = sug.dataset.ask;
+    return send();
+  }
+  const c = e.target.closest('[data-cite]');
+  if (c) {
+    const doc = state.docs.find((d) => d.id === c.dataset.cite);
+    return doc ? openViewer(doc, +c.dataset.p) : toast('الملف ده اتحذف من الرف');
+  }
+  if (e.target.closest('[data-retry]')) return retry(e.target.closest('.msg')._msg);
   const pg = e.target.closest('a.pg');
   if (pg) {
     // نحدد الملف من الجملة اللي فيها رقم الصفحة
@@ -635,7 +757,7 @@ $('#messages').addEventListener('click', (e) => {
   const cp = e.target.closest('[data-copy]');
   if (cp) {
     const m = cp.closest('.msg')._msg;
-    navigator.clipboard?.writeText(m.mode === 'locate' && m.items ? locateAsText(m) : m.text).then(() => toast('اتنسخ'));
+    navigator.clipboard?.writeText(m.mode === 'locate' && m.items ? locateAsText(m) : plainAnswer(m.text)).then(() => toast('اتنسخت'));
   }
 });
 
@@ -651,7 +773,7 @@ $('#newChat').addEventListener('click', async () => {
 function renderAttach() {
   const row = $('#attachRow');
   row.hidden = !state.pending.length;
-  row.innerHTML = state.pending.map((a, i) => `<span class="chip">📎 <span class="ellipsis">${esc(a.name)}</span><button type="button" data-rm="${i}" aria-label="شيل">✕</button></span>`).join('');
+  row.innerHTML = state.pending.map((a, i) => `<span class="chip"><span class="ellipsis">${esc(a.name)}</span><button type="button" data-rm="${i}" aria-label="شيل">✕</button></span>`).join('');
 }
 $('#attachRow').addEventListener('click', (e) => {
   const b = e.target.closest('[data-rm]');
@@ -709,7 +831,7 @@ function setBusy(b) {
   btn.setAttribute('aria-label', b ? 'إيقاف' : 'إرسال');
   btn.innerHTML = b
     ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z" transform="scale(-1,1) translate(-24,0)"/></svg>';
+    : '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z" transform="translate(24,0) scale(-1,1)"/></svg>';
 }
 
 /* ---------- الرفع لـ Gemini (في الخلفية) ---------- */
@@ -720,15 +842,21 @@ const isUploaded = (d) => !!d._inline || (d.gemini && d.gemini.keyTag === keyTag
 
 function upLabel(d) {
   const j = uploads.get(d.id);
-  if (j) return `<span class="badge">⏳ ${j.stage}${j.progress ? ' ' + Math.round(j.progress * 100) + '%' : '…'}</span>`;
-  if (isUploaded(d)) return '<span class="badge ok">⚡ جاهز للأسئلة</span>';
-  if (d._upErr) return `<span class="badge warn" title="${esc(d._upErr)}">الرفع فشل — هيتعاد مع السؤال</span>`;
-  return d.type === 'image' ? '<span class="badge">صورة</span>' : '';
+  if (j) return `${j.stage}${j.progress ? ' ' + Math.round(j.progress * 100) + '%' : '…'}`;
+  if (isOverLimit(d)) return '<span class="state-bad">أكبر من الحد، صغّره الأول</span>';
+  if (isUploaded(d)) return '<span class="state-ok">جاهز للأسئلة</span>';
+  if (d._upErr) return `<span class="state-bad" title="${esc(d._upErr)}">الرفع فشل، هيتعاد مع السؤال</span>`;
+  return '';
 }
 
 function renderUpState(d) {
   const el = document.querySelector(`.doc[data-id="${d.id}"] .upstate`);
   if (el) el.innerHTML = upLabel(d);
+  const load = document.querySelector(`.spine[data-id="${d.id}"] .load`);
+  const j = uploads.get(d.id);
+  if (!load) return;
+  load.hidden = !j;
+  if (j) load.style.setProperty('--p', j.stage === 'بيرفع' ? 0.3 + 0.7 * j.progress : 0.3 * j.progress);
 }
 
 function prefetch(d) {
@@ -778,6 +906,7 @@ function ensureUploaded(d) {
         mime = 'image/jpeg';
       } catch {}
     }
+    if (blob.size > P.LIMIT_BYTES) throw new Error(`"${d.name}" لسه أكبر من 50 ميجا بعد التخفيف. قسّمه من زر "صغّر حجمه".`);
     job.stage = 'بيرفع';
     job.progress = 0;
     notify(true);
@@ -785,7 +914,7 @@ function ensureUploaded(d) {
       const up = await G.uploadFile(state.settings.key, blob, mime, d.name, (p) => ((job.progress = p), notify()));
       d.gemini = { ...up, keyTag: keyTag(), stamped, light };
       d._upErr = null;
-      await db.putDoc(d);
+      await saveDoc(d);
     } catch (e) {
       // لو المتصفح منع رابط الرفع، نبعت الملف الصغير مباشرة مع السؤال
       if (e.message === 'NO_UPLOAD_URL' && blob.size < 15 * MB) d._inline = { blob, mime, stamped };
@@ -837,7 +966,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
 
   const contents = [
     { role: 'user', parts: intro },
-    { role: 'model', parts: [{ text: 'تمام، قرأت المستندات. هجاوب منها هي بس وهذكر اسم الملف ورقم الصفحة.' }] },
+    { role: 'model', parts: [{ text: 'تمام، قرأت المستندات. هجاوب منها هي بس، وهحط علامة المصدر [[رقم الملف|رقم الصفحة]].' }] },
   ];
   const push = (role, parts) => {
     const last = contents[contents.length - 1];
@@ -851,7 +980,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     if (m.role === 'user') {
       const t = (m.mode === 'locate' ? 'حدد مكان العناوين دي:\n' : '') + (m.text || '(أسئلة في مرفق)') + (m.atts?.length ? `\n[كان مرفق مع الرسالة: ${m.atts.join('، ')}]` : '');
       push('user', [{ text: t }]);
-    } else push('model', [{ text: m.mode === 'locate' && m.items ? locateAsText(m) : m.text }]);
+    } else push('model', [{ text: m.mode === 'locate' && m.items ? locateAsText(m) : citesToNumbers(dropNotes(m.text), docs) }]);
   });
 
   const final = [];
@@ -863,6 +992,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     const anyStamped = docs.some((d) => (d._inline ? d._inline.stamped : d.gemini?.stamped));
     final.push({ text: locatePrompt(text, anyStamped) });
   } else {
+    if (text && dirOf(text) === 'ltr') final.push({ text: 'The next question is in English: write the entire answer in English, including the "not in the files" sentence. Keep the [[file|page]] source markers.' });
     final.push({ text: text || 'حل كل الأسئلة اللي في المرفق بالاعتماد على المستندات المرجعية بس.' });
   }
   push('user', final);
@@ -878,6 +1008,24 @@ function parseJSON(raw) {
     if (a >= 0 && b > a) return JSON.parse(raw.slice(a, b + 1));
     throw new Error('الرد مكانش بالشكل المتوقع. جرّب تاني.');
   }
+}
+
+const sentAtts = new WeakMap(); // مرفقات كل سؤال، علشان "جرّب تاني"
+function retry(m) {
+  if (state.busy) return;
+  const i = state.chat.indexOf(m);
+  const u = state.chat[i - 1];
+  if (i < 1 || u.role !== 'user') return;
+  const atts = sentAtts.get(u) || [];
+  state.chat.splice(i - 1, 2);
+  setMode(u.mode);
+  input.value = u.text;
+  state.pending = atts;
+  renderAttach();
+  renderMessages();
+  autosize();
+  if (u.atts?.length && !atts.length) return toast('أرفق صورة الأسئلة تاني وابعت');
+  send();
 }
 
 async function send() {
@@ -912,7 +1060,9 @@ async function send() {
   const userMsg = { role: 'user', mode, text, atts: atts.map((a) => a.name) };
   const modelMsg = { role: 'model', mode, text: '' };
   if (!state.chat.length) $('#messages').innerHTML = '';
+  sentAtts.set(userMsg, atts);
   state.chat.push(userMsg, modelMsg);
+  db.set('chat', state.chat).catch(() => {}); // السؤال ميضيعش لو التطبيق اتقفل
   input.value = '';
   autosize();
   state.pending = [];
@@ -925,24 +1075,26 @@ async function send() {
   mEl._msg = modelMsg;
   box.appendChild(mEl);
   const status = (s) => {
-    mEl.innerHTML = `<div class="status"><span class="spinner"></span><span>${esc(s)}</span></div>`;
+    mEl.innerHTML = `<div class="status">${SPIN}<span>${esc(s)}</span></div>`;
     scrollBottom();
   };
-  status('بيجهّز…');
   setBusy(true);
+  status('بيجهّز…');
+  scrollBottom(true);
   const ctrl = new AbortController();
   state.ctrl = ctrl;
 
   try {
-    const fileParts = await prepareDocs(docs, status, ctrl.signal);
+    let fileParts = await prepareDocs(docs, status, ctrl.signal);
     const attParts = await Promise.all(atts.map((a) => inlinePart(a.blob, a.mime)));
-    const contents = buildContents({ docs, fileParts, history, text, attParts, mode });
+    const build = () => buildContents({ docs, fileParts, history, text, attParts, mode });
     const body = {
       systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents,
+      contents: build(),
       generationConfig: { temperature: 0.2 },
     };
     // لو الموديل مشغول (503) أو خلص حده المجاني (429) أو اتلغى (404) أو علّق، نجرب موديل تاني تلقائيًا
+    let refreshed = false;
     const tried = new Set();
     // لو الموديل الأساسي فشل من شوية، نبدأ بالبديل اللي اشتغل علشان منستناش تاني
     const primary = primaryModel();
@@ -955,6 +1107,14 @@ async function send() {
         await ask(model);
         break;
       } catch (e) {
+        // نسخة الملف عند جوجل انتهت: نرفعه تاني ونكمل من غير ما المستخدم يحس
+        if (!refreshed && [400, 403, 404].includes(e.status) && /\bfiles?\b/i.test(e.message) && !ctrl.signal.aborted) {
+          refreshed = true;
+          docs.forEach((d) => (d.gemini = null));
+          fileParts = await prepareDocs(docs, status, ctrl.signal);
+          body.contents = build();
+          continue;
+        }
         const retryable = e.status === 404 || e.status === 429 || e.status >= 500;
         if (!retryable || ctrl.signal.aborted || /file/i.test(e.message) || tried.size >= 5) throw e;
         const suggested = e.status === 404 ? [...e.message.matchAll(/models\/([\w.-]+)/g)].map((m) => m[1]) : [];
@@ -965,14 +1125,11 @@ async function send() {
           $('#model').value = next;
           await saveSettings();
         }
-        status(`الموديل ${model} ${e.status === 404 ? 'مبقاش متاح' : 'مشغول دلوقتي'} — بجرب ${next}…`);
+        status('الخدمة مزحومة، بيجرّب طريق تاني…');
         model = next;
       }
     }
-    if (model !== primary) {
-      state.fallback = { from: primary, to: model, at: Date.now() };
-      modelMsg.text += `\n\n_(اتجاوب بموديل ${model} لأن الموديل الأساسي ${primary} كان مشغول)_`;
-    } else state.fallback = null;
+    state.fallback = model !== primary ? { from: primary, to: model, at: Date.now() } : null;
     fillModel(mEl, modelMsg);
 
     async function ask(model) {
@@ -1002,17 +1159,17 @@ async function send() {
           if (ch.blocked) throw new Error('Gemini رفض يرد على السؤال ده (' + ch.blocked + ').');
           if (ch.text) {
             acc += ch.text;
-            modelMsg.text = acc;
-            mEl.innerHTML = md(acc);
+            modelMsg.text = citesToNames(acc, docs);
+            mEl.innerHTML = md(modelMsg.text, { cite: citer(), streaming: true });
             scrollBottom();
           }
           if (ch.finish === 'MAX_TOKENS') acc += '\n\n_(الإجابة طويلة واتقطعت — اكتب "كمّل")_';
           if (ch.finish === 'SAFETY' || ch.finish === 'RECITATION') acc += '\n\n_(Gemini وقف الإجابة لأسباب الحماية)_';
         }
-        if (!acc.trim()) throw new G.GeminiError('مجاش رد. جرّب تاني أو غيّر الموديل من الإعدادات.', 502);
-        modelMsg.text = acc;
+        if (!acc.trim()) throw new G.GeminiError('مجاش رد. جرّب تاني.', 502);
+        modelMsg.text = citesToNames(acc, docs);
       } catch (e) {
-        if (timedOut && !ctrl.signal.aborted) throw new G.GeminiError('الموديل اتأخر جدًا في الرد. جرّب تاني بعد شوية.', 504);
+        if (timedOut && !ctrl.signal.aborted) throw new G.GeminiError('الرد اتأخر أوي. جرّب تاني بعد شوية.', 504);
         throw e;
       } finally {
         clearTimeout(timer);
@@ -1035,7 +1192,8 @@ async function send() {
     state.ctrl = null;
     scrollBottom();
     await db.set('chat', state.chat);
-    for (const d of docs) await db.putDoc(d);
+    for (const d of docs) await saveDoc(d);
+    updateExportBtn();
   }
 }
 
@@ -1106,11 +1264,11 @@ $('#saveKey').onclick = async () => {
     state.settings.key = key;
     fillModelList(models);
     await saveSettings();
-    st.textContent = `✓ المفتاح شغال — الموديل: ${primaryModel()}`;
+    st.textContent = 'المفتاح شغال';
     toast('تمام! المفتاح اتحفظ');
     state.docs.forEach(prefetch);
   } catch (e) {
-    st.textContent = '✗ ' + (e.message || e);
+    st.textContent = e.message || String(e);
   }
 };
 
@@ -1168,20 +1326,30 @@ async function init() {
   try {
     state.settings = { ...state.settings, ...((await db.get('settings')) || {}) };
     state.chat = (await db.get('chat')) || [];
+    for (const m of state.chat) {
+      if (m.role !== 'model') continue;
+      m.text = dropNotes(m.text);
+      if (!m.text && !m.items) Object.assign(m, { error: true, text: 'الإجابة متكملتش لأن التطبيق اتقفل.' });
+    }
     state.docs = ((await db.allDocs()) || []).sort((a, b) => a.createdAt - b.createdAt);
   } catch (e) {
     toast('مشكلة في التخزين: ' + e.message, 6000);
   }
   $('#apiKey').value = state.settings.key || '';
   $('#model').value = state.settings.modelChosen ? state.settings.model : '';
-  if (state.settings.key) $('#keyStatus').textContent = '✓ في مفتاح محفوظ';
+  if (state.settings.key) $('#keyStatus').textContent = 'في مفتاح محفوظ';
+  setBusy(false);
   renderDocs();
   renderModelInfo();
   setMode('ask');
   updateNet();
   if (!state.settings.key) showTab('settings');
   navigator.storage?.persist?.().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    // لما ينزل تحديث نفتح النسخة الجديدة لوحدنا، إلا لو المستخدم في نص حاجة
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => (state.busy || uploads.size || input.value || document.querySelector('dialog[open]') ? toast('نزل تحديث، هيشتغل المرة الجاية') : location.reload()), { once: true });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   if (state.settings.key) {
     // نجهّز الملفات المختارة من دلوقتي علشان أول سؤال يبقى سريع
     state.docs.forEach(prefetch);

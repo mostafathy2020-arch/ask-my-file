@@ -1,8 +1,9 @@
 // بيخلي واجهة التطبيق تفتح بسرعة حتى من غير نت (الأسئلة نفسها محتاجة نت)
-const CACHE = 'askmyfile-v7';
+const CACHE = 'askmyfile-v8';
 const ASSETS = [
-  './', './index.html', './styles.css', './app.js', './db.js', './gemini.js', './pdftools.js', './md.js',
+  './', './index.html', './styles.css', './app.js', './db.js', './gemini.js', './pdftools.js', './md.js', './export.js',
   './manifest.webmanifest', './vendor/pdf.min.mjs', './vendor/pdf.worker.min.mjs', './vendor/pdf-lib.min.js',
+  './fonts/lalezar-ar.woff2', './fonts/lalezar-la.woff2', './fonts/plex-ar-400.woff2', './fonts/plex-ar-700.woff2', './fonts/plex-la-400.woff2', './fonts/plex-la-700.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png',
 ];
 
