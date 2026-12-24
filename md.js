@@ -5,9 +5,10 @@ const CITE = /\[\[\s*([^[\]|]*?)\s*\|\s*([^[\]|]*?)\s*\]\]/g;
 export const cleanName = (n) => String(n).replace(/[[\]|]/g, ' ').trim();
 
 // اتجاه النص: عربي لو فيه نسبة معقولة عربي (حتى لو بادئ بكلمة إنجليزي)
-export function dirOf(text) {
-  const ar = (String(text).match(/[\u0600-\u06FF]/g) || []).length;
-  const la = (String(text).match(/[A-Za-z]/g) || []).length;
+export function dirOf(src) {
+  const text = String(src).replace(CITE, ''); // اسم الملف مش من الكلام
+  const ar = (text.match(/[\u0600-\u06FF]/g) || []).length;
+  const la = (text.match(/[A-Za-z]/g) || []).length;
   return ar + la && ar / (ar + la) < 0.3 ? 'ltr' : 'rtl';
 }
 
@@ -105,4 +106,38 @@ export function md(src, { cite = defaultCite, streaming = false } = {}) {
   }
   close();
   return `<div class="md" dir="${base}">${html}</div>`;
+}
+
+// عكس md(): بيرجّع الإجابة بعد ما المستخدم يعدّلها على الشاشة لنفس صيغة التخزين
+export function htmlToMd(root) {
+  const text = (n) => {
+    if (n.nodeType === 3) return n.data.replace(/\u00a0/g, ' ');
+    if (n.nodeType !== 1) return '';
+    if (n.dataset.src) return `[[${n.dataset.src}]]`;
+    if (n.tagName === 'BR') return '\n';
+    const t = [...n.childNodes].map(text).join('');
+    const wrap = { STRONG: '**', B: '**', EM: '*', CODE: '`' }[n.tagName];
+    return wrap && t.trim() && !t.includes('\n') ? wrap + t.trim() + wrap + (/\s$/.test(t) ? ' ' : '') : t;
+  };
+  const line = (n) => text(n).trim();
+  const block = (n) => {
+    if (n.nodeType === 3) return n.data.trim();
+    if (/^H\d$/.test(n.tagName)) return line(n).split(/\n+/).map((t, i) => (i ? t : '## ' + t)).join('\n\n');
+    if (n.tagName === 'UL' || n.tagName === 'OL')
+      return [...n.children]
+        .map((li) => {
+          const mark = (li.classList.contains('sub') ? '  ' : '') + (n.tagName === 'OL' ? li.querySelector('.mk')?.textContent.trim() || '1.' : '-') + ' ';
+          const body = [...li.childNodes].filter((c) => !c.classList?.contains('mk')).map(text).join('').trim();
+          return body && body.split(/\n+/).map((t, i) => (i ? '  - ' : mark) + t.trim()).join('\n'); // سطر جديد = نقطة جديدة
+        })
+        .filter(Boolean)
+        .join('\n');
+    if (n.classList?.contains('tbl')) {
+      const rows = [...n.querySelectorAll('tr')].map((r) => '| ' + [...r.children].map((c) => line(c).replace(/\n+/g, '<br>')).join(' | ') + ' |');
+      const cols = n.querySelector('tr')?.children.length || 1;
+      return [rows[0], '|' + '---|'.repeat(cols), ...rows.slice(1)].join('\n');
+    }
+    return line(n);
+  };
+  return [...root.childNodes].map(block).filter(Boolean).join('\n\n');
 }

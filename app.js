@@ -1,21 +1,30 @@
 import { db } from './db.js';
 import * as G from './gemini.js';
 import * as P from './pdftools.js';
-import { md, esc, dirOf, cleanName, citesToNames, citesToNumbers, dropNotes, plainAnswer } from './md.js';
+import { md, esc, dirOf, cleanName, citesToNames, citesToNumbers, dropNotes, plainAnswer, htmlToMd } from './md.js';
 import { chatToPdf } from './export.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
+// كل شات: { id, title, at, docs: [أرقام الكتب], messages: [...] }
+const blankChat = () => ({ id: uid(), title: '', at: Date.now(), docs: [], messages: [] });
+const runs = new Map(); // الشاتات اللي إجابتها بتتكتب دلوقتي: chat -> { ctrl, modelMsg, mEl }
+
 const state = {
   docs: [],
   settings: { key: '', model: '', speed: 'fast' },
-  chat: [],
+  chats: [], // الشاتات المحفوظة
+  cur: null, // الشات المفتوح (الجديد الفاضي مبيتحفظش غير بعد أول سؤال)
+  get chat() {
+    return this.cur?.messages || [];
+  },
+  get busy() {
+    return runs.has(this.cur);
+  },
   mode: 'ask',
   pending: [], // مرفقات السؤال الحالي
-  busy: false,
   openId: null, // الكتاب المفتوح تفاصيله تحت الرف
-  ctrl: null,
 };
 
 /* ---------- أدوات صغيرة ---------- */
@@ -27,9 +36,19 @@ const keyTag = () => state.settings.key.slice(-6);
 const stripExt = (n) => n.replace(/\.[^.]+$/, '');
 
 let toastTimer;
-function toast(msg, ms = 3500) {
+function toast(msg, ms = 3500, action) {
   const t = $('#toast');
   t.textContent = msg;
+  t.classList.toggle('act', !!action);
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.onclick = () => {
+      t.classList.remove('show');
+      action.fn();
+    };
+    t.append(b);
+  }
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), ms);
@@ -74,8 +93,7 @@ function showTab(name) {
   $$('.nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   if (name === 'chat') {
     renderChatDocs();
-    // أثناء كتابة الإجابة منعيدش رسم المحادثة علشان الرد الشغال ميضيعش
-    if (!state.busy) renderMessages();
+    if (!$('.editing')) renderMessages(); // منضيعش تعديل مفتوح
   }
   if (name === 'settings') renderStorage();
   window.scrollTo(0, name === 'chat' ? document.body.scrollHeight : 0);
@@ -519,7 +537,7 @@ const SYSTEM_PROMPT = `أنت "اسأل ملفك": مساعد بيجاوب من 
 5) المرفقات اللي مع رسالة المستخدم نفسها هي الأسئلة، مش مصدر معلومات.
 6) ابدأ بالإجابة على طول من غير مقدمات زي "بناءً على الملف". اقرا كلام الصفحات بدقة، ولو الصفحة متصوّرة بالميل أو مقلوبة لفّها في ذهنك واتأكد من كل كلمة من سياقها.
 7) اللغة: المستندات ممكن تكون عربي أو إنجليزي أو الاتنين مع بعض، واقراهم كلهم بنفس الدقة. رد بلغة السؤال مش بلغة الملف: سؤال عربي = إجابة بالعربي الواضح مع كتابة المصطلح الإنجليزي بين قوسين أول مرة، وسؤال إنجليزي = الإجابة كلها بالإنجليزي (والجملة بتاعة عدم الوجود تبقى: "This isn't in the files you sent."). لو طلب ترجمة، ترجم من نص الملف بس.
-8) نسّق الإجابة: العنوان سطر لوحده بـ ## (مش نقطة)، والتفاصيل نقط بـ -، والكلمة المهمة بخط عريض. لو الإجابة سطر أو اتنين اكتبها عادي من غير عناوين. واكتب المعادلات كنص عادي من غير LaTeX.`;
+8) لو طلب جدول لازم الإجابة تبقى جدول Markdown. نسّق الإجابة: العنوان سطر لوحده بـ ## (مش نقطة)، والتفاصيل نقط بـ -، والكلمة المهمة بخط عريض. لو الإجابة سطر أو اتنين اكتبها عادي من غير عناوين. واكتب المعادلات كنص عادي من غير LaTeX.`;
 
 const LOCATE_SCHEMA = {
   type: 'OBJECT',
@@ -597,7 +615,7 @@ function citer() {
     const title = seen.has(name) && label ? '' : stripExt(name);
     seen.add(name);
     const short = title.length > 22 ? title.slice(0, 21) + '…' : title;
-    return `<button class="cite" dir="rtl" style="--c:${doc ? colorOf(doc) : '#5b5878'}" data-cite="${doc?.id || ''}" data-p="${p}" title="${esc(stripExt(name))}">${esc([short, label].filter(Boolean).join(' · '))}</button>`;
+    return `<button class="cite" dir="rtl" style="--c:${doc ? colorOf(doc) : '#5b5878'}" data-cite="${doc?.id || ''}" data-p="${p}" data-src="${esc(name)}|${esc(pages)}" title="${esc(stripExt(name))}">${esc([short, label].filter(Boolean).join(' · '))}</button>`;
   };
 }
 
@@ -637,10 +655,10 @@ function locateAsText(m) {
 function fillModel(el, m) {
   el.classList.toggle('error', !!m.error);
   if (m.error) {
-    el.innerHTML = `<p>${esc(m.text)}</p><button class="btn ghost small" data-retry style="margin-top:10px">جرّب تاني</button>`;
+    el.innerHTML = `<p>${esc(m.text)}</p><button class="btn ghost small" data-retry style="margin-top:10px">جرّب تاني</button> <button class="btn danger small" data-del>احذف</button>`;
     return;
   }
-  el.innerHTML = (m.mode === 'locate' && m.items ? renderLocate(m) : md(m.text, { cite: citer() })) + '<div class="tools"><button data-copy>انسخ الإجابة</button></div>';
+  el.innerHTML = (m.mode === 'locate' && m.items ? renderLocate(m) : md(m.text, { cite: citer() })) + `<div class="tools"><button data-copy>انسخ</button>${m.items ? '' : '<button data-edit>عدّل</button>'}<button data-del>احذف</button></div>`;
 }
 
 function msgEl(m) {
@@ -648,12 +666,13 @@ function msgEl(m) {
   el.className = 'msg ' + (m.role === 'user' ? 'user' : 'model');
   el._msg = m;
   if (m.role === 'user') {
-    el.innerHTML = `<div class="q-text" dir="${dirOf(m.text)}"><span>${esc(m.text || 'حل الأسئلة اللي في المرفق')}</span></div>${m.atts?.length ? `<div class="q-att">مرفق: ${m.atts.map(esc).join('، ')}</div>` : ''}`;
+    el.innerHTML = `<div class="q-text" dir="${dirOf(m.text)}"><span>${esc(m.text || 'حل الأسئلة اللي في المرفق')}</span></div>${m.atts?.length ? `<div class="q-att">مرفق: ${m.atts.map(esc).join('، ')}</div>` : ''}<div class="tools"><button data-edit>عدّل</button><button data-del>احذف</button></div>`;
   } else fillModel(el, m);
   return el;
 }
 
 function renderMessages() {
+  syncBusy();
   const box = $('#messages');
   box.innerHTML = '';
   if (!state.chat.length) {
@@ -661,12 +680,14 @@ function renderMessages() {
     updateExportBtn();
     return;
   }
-  state.chat.forEach((m) => box.appendChild(msgEl(m)));
+  const run = runs.get(state.cur);
+  state.chat.forEach((m) => box.appendChild(run?.modelMsg === m ? run.mEl : msgEl(m)));
   updateExportBtn();
 }
 
 // بننزل مع الإجابة بس لو المستخدم واقف تحت (علشان يقدر يقرا فوق وهي بتتكتب)
-function scrollBottom(force) {
+const scrollBottom = (force) => follow(force);
+function follow(force) {
   const left = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
   if (force || left < 160) window.scrollTo({ top: document.documentElement.scrollHeight });
 }
@@ -731,6 +752,13 @@ function findDoc(name, pool) {
 }
 
 $('#messages').addEventListener('click', (e) => {
+  const box = e.target.closest('.msg');
+  if (e.target.closest('[data-save]')) return saveEdit(box, false);
+  if (e.target.closest('[data-reask]')) return saveEdit(box, true);
+  if (e.target.closest('[data-cancel]')) return renderMessages();
+  if (box?.classList.contains('editing')) return;
+  if (e.target.closest('[data-edit]')) return startEdit(box);
+  if (e.target.closest('[data-del]')) return deleteMsg(box._msg);
   const go = e.target.closest('[data-go]');
   if (go) return showTab(go.dataset.go);
   const sug = e.target.closest('[data-ask]');
@@ -761,13 +789,174 @@ $('#messages').addEventListener('click', (e) => {
   }
 });
 
-$('#newChat').addEventListener('click', async () => {
-  if (state.busy) return;
-  if (state.chat.length && !confirm('تبدأ محادثة جديدة؟ المحادثة الحالية هتتمسح.')) return;
-  state.chat = [];
-  await db.set('chat', state.chat);
+/* ---------- الشاتات المحفوظة ---------- */
+const chatTitle = (c) => c.title || c.messages.find((m) => m.role === 'user' && m.text)?.text.replace(/\s+/g, ' ').slice(0, 90) || 'أسئلة من ورقة مرفقة';
+// الشات المحذوف مبيرجعش لو إجابته كانت لسه شغالة
+const saveChat = (c) => (state.chats.includes(c) ? db.putChat(c).catch((e) => toast('مقدرتش أحفظ الشات: ' + (e?.message || e), 6000)) : Promise.resolve());
+
+function chatDate(at) {
+  const day = (t) => new Date(t).toDateString();
+  if (day(at) === day(Date.now())) return 'النهارده ' + new Date(at).toLocaleTimeString('ar-EG-u-nu-latn', { hour: 'numeric', minute: '2-digit' });
+  if (day(at) === day(Date.now() - 864e5)) return 'امبارح';
+  return new Date(at).toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function renderChats() {
+  const list = [...state.chats].sort((a, b) => b.at - a.at);
+  $('#chatList').innerHTML = list.length
+    ? list
+        .map((c) => {
+          const books = state.docs.filter((d) => c.docs?.includes(d.id));
+          const n = c.messages.filter((m) => m.role === 'user').length;
+          return `<li class="${c === state.cur ? 'on' : ''}" data-id="${c.id}">
+            <button class="open" data-act="open"${c === state.cur ? ' aria-current="true"' : ''}>
+              <span class="strips" aria-hidden="true">${(books.length ? books : [null]).slice(0, 4).map((d) => `<i style="background:${d ? colorOf(d) : 'var(--line)'}"></i>`).join('')}</span>
+              <span class="txt"><b dir="auto">${esc(chatTitle(c))}</b><span class="small muted">${runs.has(c) ? 'بيجاوب دلوقتي…' : `${chatDate(c.at)} · ${n === 1 ? 'سؤال واحد' : n === 2 ? 'سؤالين' : n + (n > 10 ? ' سؤال' : ' أسئلة')}`}</span></span>
+            </button>
+            <button class="icon-btn" data-act="rename" aria-label="غيّر اسم الشات"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/></svg></button>
+            <button class="icon-btn del" data-act="del" aria-label="احذف الشات"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+          </li>`;
+        })
+        .join('')
+    : '<li class="none muted">لسه مفيش شاتات. أول سؤال هتسأله هيتحفظ هنا لوحده.</li>';
+}
+
+function openChat(c) {
+  state.cur = c;
+  // نرجّع الكتب اللي الشات ده كان بيجاوب منها
+  const books = state.docs.filter((d) => c.docs?.includes(d.id));
+  if (books.length) {
+    state.docs.forEach((d) => {
+      const on = books.includes(d);
+      if (d.selected === on) return;
+      d.selected = on;
+      saveDoc(d);
+      prefetch(d);
+    });
+    renderDocs();
+    renderChatDocs();
+  }
   renderMessages();
+  scrollBottom(true);
+}
+
+function newChat() {
+  if (state.chat.length) state.cur = blankChat();
+  $('#chatsDlg').close();
+  renderMessages();
+  window.scrollTo(0, 0);
+}
+$('#newChat').addEventListener('click', newChat);
+$('#newChat2').addEventListener('click', newChat);
+
+$('#openChats').addEventListener('click', () => {
+  renderChats();
+  $('#chatsDlg').showModal();
 });
+$('#chatsDlg').addEventListener('click', async (e) => {
+  if (e.target === e.currentTarget) return e.currentTarget.close(); // ضغطة برّه الشريط
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  const c = state.chats.find((x) => x.id === e.target.closest('li')?.dataset.id);
+  if (!act || !c) return;
+  if (act === 'open') {
+    $('#chatsDlg').close();
+    if (c !== state.cur) openChat(c);
+  } else if (act === 'rename') {
+    const t = prompt('اسم الشات', chatTitle(c));
+    if (t === null) return;
+    c.title = t.trim();
+    await saveChat(c);
+    renderChats();
+  } else if (confirm(`تحذف الشات "${chatTitle(c)}"؟ مش هينفع يرجع.`)) {
+    await removeChat(c);
+    if (c === state.cur) {
+      state.cur = blankChat();
+      renderMessages();
+    }
+    renderChats();
+  }
+});
+
+async function removeChat(c) {
+  state.chats = state.chats.filter((x) => x !== c);
+  runs.get(c)?.ctrl.abort();
+  await db.delChat(c.id);
+}
+
+/* تعديل وحذف الرسايل */
+function deleteMsg(m) {
+  if (state.busy) return toast('استنى الإجابة تخلص الأول');
+  const chat = state.cur;
+  const i = chat.messages.indexOf(m);
+  if (i < 0) return;
+  // السؤال بيتحذف ومعاه إجابته، والإجابة بتتحذف لوحدها
+  const withAnswer = m.role === 'user' && chat.messages[i + 1]?.role === 'model';
+  const gone = chat.messages.splice(i, withAnswer ? 2 : 1);
+  if (chat.messages.length) saveChat(chat);
+  else removeChat(chat);
+  renderMessages();
+  toast(m.role === 'model' ? 'الإجابة اتحذفت' : withAnswer ? 'السؤال وإجابته اتحذفوا' : 'السؤال اتحذف', 7000, {
+    label: 'رجّعها',
+    fn: () => {
+      chat.messages.splice(Math.min(i, chat.messages.length), 0, ...gone);
+      if (!state.chats.includes(chat)) state.chats.push(chat);
+      saveChat(chat);
+      if (state.cur === chat) renderMessages();
+    },
+  });
+}
+
+function startEdit(el) {
+  if (state.busy) return toast('استنى الإجابة تخلص الأول');
+  if ($('.editing')) return toast('احفظ التعديل المفتوح الأول');
+  const m = el._msg;
+  el.classList.add('editing');
+  const tools = $('.tools', el);
+  if (m.role === 'user') {
+    const ta = document.createElement('textarea');
+    ta.className = 'edit';
+    ta.dir = 'auto';
+    ta.value = m.text;
+    ta.setAttribute('aria-label', 'عدّل السؤال');
+    const fit = () => {
+      ta.style.height = 'auto';
+      ta.style.height = ta.scrollHeight + 4 + 'px';
+    };
+    ta.oninput = fit;
+    $('.q-text', el).replaceWith(ta);
+    fit();
+    ta.focus();
+    tools.innerHTML = '<button class="btn small" data-reask>احفظ واسأل تاني</button><button class="btn ghost small" data-save>احفظ بس</button><button class="btn ghost small" data-cancel>إلغاء</button>';
+  } else {
+    // الإجابة بتتعدّل بشكلها زي ما هي، وعلامات المصدر بتفضل في مكانها
+    const box = $('.md', el);
+    box.contentEditable = 'plaintext-only';
+    $$('.cite, .mk', box).forEach((x) => (x.contentEditable = 'false'));
+    box.setAttribute('role', 'textbox');
+    box.setAttribute('aria-label', 'عدّل الإجابة');
+    box.focus({ preventScroll: true });
+    tools.innerHTML = '<button class="btn small" data-save>احفظ</button><button class="btn ghost small" data-cancel>إلغاء</button>';
+  }
+}
+
+async function saveEdit(el, reask) {
+  const m = el._msg;
+  const chat = state.cur;
+  const text = (m.role === 'user' ? $('.edit', el).value : htmlToMd($('.md', el))).trim();
+  if (!text && !m.atts?.length) return toast('الرسالة فاضية. لو مش عايزها احذفها');
+  if (!reask) {
+    m.text = text;
+    await saveChat(chat);
+    renderMessages();
+    return toast('التعديل اتحفظ');
+  }
+  if (m.atts?.length && !sentAtts.has(m)) return toast('ورقة الأسئلة المرفقة مش محفوظة. احفظ التعديل بس، أو ابعتها في سؤال جديد', 6000);
+  const docs = readyDocs();
+  if (!docs) return;
+  m.text = text;
+  await saveChat(chat);
+  answer(chat, m, docs);
+}
 
 /* مرفقات السؤال */
 function renderAttach() {
@@ -824,8 +1013,8 @@ $('#composer').addEventListener('submit', (e) => {
   send();
 });
 
-function setBusy(b) {
-  state.busy = b;
+function syncBusy() {
+  const b = state.busy;
   const btn = $('#sendBtn');
   btn.classList.toggle('stop', b);
   btn.setAttribute('aria-label', b ? 'إيقاف' : 'إرسال');
@@ -975,6 +1164,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
   };
   history.forEach((m, i) => {
     const next = history[i + 1];
+    if (m.role === 'user' && next?.role !== 'model') return; // سؤال إجابته اتحذفت
     // نتجاهل الأسئلة اللي ردها كان خطأ (ومعاها الخطأ نفسه)
     if (m.error || (!m.text && !m.items) || (m.role === 'user' && next?.error)) return;
     if (m.role === 'user') {
@@ -1013,76 +1203,97 @@ function parseJSON(raw) {
 const sentAtts = new WeakMap(); // مرفقات كل سؤال، علشان "جرّب تاني"
 function retry(m) {
   if (state.busy) return;
-  const i = state.chat.indexOf(m);
-  const u = state.chat[i - 1];
-  if (i < 1 || u.role !== 'user') return;
-  const atts = sentAtts.get(u) || [];
-  state.chat.splice(i - 1, 2);
-  setMode(u.mode);
-  input.value = u.text;
-  state.pending = atts;
-  renderAttach();
-  renderMessages();
-  autosize();
-  if (u.atts?.length && !atts.length) return toast('أرفق صورة الأسئلة تاني وابعت');
-  send();
+  const u = state.chat[state.chat.indexOf(m) - 1];
+  if (u?.role !== 'user') return;
+  if (u.atts?.length && !sentAtts.has(u)) return toast('ورقة الأسئلة المرفقة مش محفوظة. أرفقها تاني في سؤال جديد', 6000);
+  const docs = readyDocs();
+  if (docs) answer(state.cur, u, docs);
 }
 
-async function send() {
-  if (state.busy) {
-    state.ctrl?.abort();
-    return;
-  }
-  const text = input.value.trim();
-  const atts = state.pending.slice();
-  if (!text && !atts.length) return;
+// الملفات الجاهزة للسؤال، أو null لو فيه حاجة ناقصة (وبيقول للمستخدم عليها)
+function readyDocs() {
   if (!state.settings.key) {
     toast('حط مفتاح Gemini الأول');
-    return showTab('settings');
+    showTab('settings');
+    return null;
   }
   const docs = state.docs.filter((d) => d.selected);
   if (!docs.length) {
     toast('اختار ملف واحد على الأقل');
-    return showTab('files');
+    showTab('files');
+    return null;
   }
   const big = docs.find(isOverLimit);
   if (big) {
     toast(`"${big.name}" أكبر من حد Gemini — صغّره الأول`, 5000);
     showTab('files');
-    return openShrink(big);
+    openShrink(big);
+    return null;
   }
-  if (state.mode === 'locate' && !text) return toast('اكتب العناوين اللي عايز تدور عليها');
-  if (!navigator.onLine) return toast('محتاج نت علشان أسأل Gemini');
+  if (!navigator.onLine) {
+    toast('محتاج نت علشان أسأل Gemini');
+    return null;
+  }
+  return docs;
+}
 
-  const mode = state.mode;
-  const { key } = state.settings;
-  const history = state.chat.slice(-12);
-  const userMsg = { role: 'user', mode, text, atts: atts.map((a) => a.name) };
-  const modelMsg = { role: 'model', mode, text: '' };
-  if (!state.chat.length) $('#messages').innerHTML = '';
-  sentAtts.set(userMsg, atts);
-  state.chat.push(userMsg, modelMsg);
-  db.set('chat', state.chat).catch(() => {}); // السؤال ميضيعش لو التطبيق اتقفل
+async function send() {
+  if (state.busy) return runs.get(state.cur).ctrl.abort();
+  if ($('.editing')) return toast('احفظ التعديل المفتوح الأول');
+  const text = input.value.trim();
+  const atts = state.pending.slice();
+  if (!text && !atts.length) return;
+  if (state.mode === 'locate' && !text) return toast('اكتب العناوين اللي عايز تدور عليها');
+  const docs = readyDocs();
+  if (!docs) return;
+
+  const chat = state.cur;
+  const userMsg = { role: 'user', mode: state.mode, text, atts: atts.map((a) => a.name) };
+  if (atts.length) sentAtts.set(userMsg, atts);
+  chat.messages.push(userMsg);
+  if (!state.chats.includes(chat)) state.chats.push(chat);
   input.value = '';
   autosize();
   state.pending = [];
   renderAttach();
+  answer(chat, userMsg, docs);
+  scrollBottom(true);
+}
 
-  const box = $('#messages');
-  box.appendChild(msgEl(userMsg));
+// بيجاوب على سؤال موجود في الشات: جديد، أو متعدّل، أو إعادة محاولة. الإجابة بتنزل مكان القديمة
+async function answer(chat, userMsg, docs) {
+  const { mode, text } = userMsg;
+  const { key } = state.settings;
+  const atts = sentAtts.get(userMsg) || [];
+  const at = chat.messages.indexOf(userMsg);
+  const history = chat.messages.slice(Math.max(0, at - 12), at);
+  let modelMsg = chat.messages[at + 1];
+  let old = null; // لو الإجابة الجديدة فشلت نرجّع القديمة
+  if (modelMsg?.role === 'model') {
+    if (!modelMsg.error) old = { ...modelMsg };
+    delete modelMsg.items;
+    delete modelMsg.error;
+    Object.assign(modelMsg, { mode, text: '' });
+  } else {
+    modelMsg = { role: 'model', mode, text: '' };
+    chat.messages.splice(at + 1, 0, modelMsg);
+  }
+  chat.at = Date.now();
+  chat.docs = docs.map((d) => d.id);
+  if (!old) saveChat(chat); // السؤال ميضيعش لو التطبيق اتقفل
+
   const mEl = document.createElement('div');
   mEl.className = 'msg model';
   mEl._msg = modelMsg;
-  box.appendChild(mEl);
+  const ctrl = new AbortController();
+  runs.set(chat, { ctrl, modelMsg, mEl });
+  if (state.cur === chat) renderMessages();
+  const scrollBottom = (force) => state.cur === chat && follow(force);
   const status = (s) => {
     mEl.innerHTML = `<div class="status">${SPIN}<span>${esc(s)}</span></div>`;
     scrollBottom();
   };
-  setBusy(true);
   status('بيجهّز…');
-  scrollBottom(true);
-  const ctrl = new AbortController();
-  state.ctrl = ctrl;
 
   try {
     let fileParts = await prepareDocs(docs, status, ctrl.signal);
@@ -1177,7 +1388,12 @@ async function send() {
       }
     }
   } catch (e) {
-    if (e.name === 'AbortError') {
+    if (old) {
+      delete modelMsg.items;
+      Object.assign(modelMsg, old);
+      fillModel(mEl, modelMsg);
+      toast(e.name === 'AbortError' ? 'وقفت، والإجابة القديمة رجعت' : 'الإجابة القديمة لسه موجودة، والجديدة فشلت: ' + (e.message || e), 6000);
+    } else if (e.name === 'AbortError') {
       modelMsg.text = (modelMsg.text || '') + '\n\n_(اتوقف)_';
       fillModel(mEl, modelMsg);
     } else {
@@ -1188,10 +1404,12 @@ async function send() {
       fillModel(mEl, modelMsg);
     }
   } finally {
-    setBusy(false);
-    state.ctrl = null;
+    runs.delete(chat);
+    syncBusy();
+    if ($('#chatsDlg').open) renderChats();
+    if (state.cur !== chat && state.chats.includes(chat)) toast('الإجابة خلصت في شات: ' + chatTitle(chat).slice(0, 40));
     scrollBottom();
-    await db.set('chat', state.chat);
+    await saveChat(chat);
     for (const d of docs) await saveDoc(d);
     updateExportBtn();
   }
@@ -1304,10 +1522,13 @@ async function renderStorage() {
 $('#clearAll').onclick = async () => {
   if (!confirm('هيتمسح كل الملفات والمحادثات من الموبايل (المفتاح هيفضل). متأكد؟')) return;
   const settings = state.settings;
+  const running = [...runs.values()];
+  state.chats = [];
+  running.forEach((r) => r.ctrl.abort());
   await db.clearAll();
   await db.set('settings', settings);
   state.docs = [];
-  state.chat = [];
+  state.cur = blankChat();
   thumbs.forEach((u) => URL.revokeObjectURL(u));
   thumbs.clear();
   renderDocs();
@@ -1325,12 +1546,21 @@ addEventListener('offline', updateNet);
 async function init() {
   try {
     state.settings = { ...state.settings, ...((await db.get('settings')) || {}) };
-    state.chat = (await db.get('chat')) || [];
-    for (const m of state.chat) {
+    state.chats = (await db.allChats()) || [];
+    // الشات الوحيد بتاع النسخة القديمة بيتنقل للشاتات المحفوظة
+    const legacy = await db.get('chat');
+    if (legacy?.length) {
+      const c = { ...blankChat(), messages: legacy };
+      await db.putChat(c);
+      await db.set('chat', []);
+      state.chats.push(c);
+    }
+    for (const m of state.chats.flatMap((c) => c.messages)) {
       if (m.role !== 'model') continue;
       m.text = dropNotes(m.text);
       if (!m.text && !m.items) Object.assign(m, { error: true, text: 'الإجابة متكملتش لأن التطبيق اتقفل.' });
     }
+    state.cur = state.chats.reduce((a, b) => (a && a.at > b.at ? a : b), null);
     state.docs = ((await db.allDocs()) || []).sort((a, b) => a.createdAt - b.createdAt);
   } catch (e) {
     toast('مشكلة في التخزين: ' + e.message, 6000);
@@ -1338,7 +1568,8 @@ async function init() {
   $('#apiKey').value = state.settings.key || '';
   $('#model').value = state.settings.modelChosen ? state.settings.model : '';
   if (state.settings.key) $('#keyStatus').textContent = 'في مفتاح محفوظ';
-  setBusy(false);
+  state.cur ||= blankChat();
+  syncBusy();
   renderDocs();
   renderModelInfo();
   setMode('ask');
@@ -1347,7 +1578,7 @@ async function init() {
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     // لما ينزل تحديث نفتح النسخة الجديدة لوحدنا، إلا لو المستخدم في نص حاجة
-    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => (state.busy || uploads.size || input.value || document.querySelector('dialog[open]') ? toast('نزل تحديث، هيشتغل المرة الجاية') : location.reload()), { once: true });
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => (runs.size || uploads.size || $('.editing') || input.value || document.querySelector('dialog[open]') ? toast('نزل تحديث، هيشتغل المرة الجاية') : location.reload()), { once: true });
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   if (state.settings.key) {

@@ -36,6 +36,10 @@ export const db = {
   delDoc: (id) => run('docs', 'readwrite', (s) => s.delete(id)),
   get: (k) => run('kv', 'readonly', (s) => s.get(k)),
   set: (k, v) => run('kv', 'readwrite', (s) => s.put(v, k)),
+  // كل شات في مفتاح لوحده
+  allChats: () => run('kv', 'readonly', (s) => s.getAll(IDBKeyRange.bound('chat:', 'chat:\uffff'))),
+  putChat: (c) => run('kv', 'readwrite', (s) => s.put(c, 'chat:' + c.id)),
+  delChat: (id) => run('kv', 'readwrite', (s) => s.delete('chat:' + id)),
   clearAll: async () => {
     await run('docs', 'readwrite', (s) => s.clear());
     await run('kv', 'readwrite', (s) => s.clear());

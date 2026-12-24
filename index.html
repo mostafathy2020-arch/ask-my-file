@@ -34,13 +34,14 @@
     <section id="tab-chat" class="tab" aria-label="المحادثة">
       <div class="chat-bar"><div class="wrap">
         <div class="line">
+          <button id="openChats" class="icon-btn" aria-label="الشاتات المحفوظة"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M10 18h10"/></svg></button>
           <div class="segmented">
             <button data-mode="ask" class="on">سؤال</button>
             <button data-mode="locate">مكان عنوان</button>
           </div>
           <div class="bar-btns">
             <button id="exportPdf">احفظ PDF</button>
-            <button id="newChat">شات جديد</button>
+            <button id="newChat" class="plus" aria-label="شات جديد" title="شات جديد"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           </div>
         </div>
         <div id="chatDocs" class="chat-docs"></div>
@@ -110,6 +111,14 @@
   <dialog id="shrinkDlg" class="sheet">
     <form method="dialog" class="sheet-head"><h2>تصغير الملف</h2><button class="icon-btn" aria-label="إغلاق">✕</button></form>
     <div id="shrinkBody"></div>
+  </dialog>
+
+  <dialog id="chatsDlg" class="drawer" aria-label="الشاتات المحفوظة">
+    <div class="drawer-in">
+      <form method="dialog" class="drawer-head"><h2>شاتاتك</h2><button class="icon-btn" aria-label="إغلاق">✕</button></form>
+      <button id="newChat2" class="btn">شات جديد</button>
+      <ul id="chatList"></ul>
+    </div>
   </dialog>
 
   <dialog id="pdfDlg" class="sheet">
