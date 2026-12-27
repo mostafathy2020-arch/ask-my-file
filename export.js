@@ -16,7 +16,8 @@ const CSS = `
 .q .t{flex:1;white-space:pre-wrap}
 .a{padding:0 11px;margin-bottom:26px}
 p{margin-bottom:6px}
-h3{font-size:13.5px;font-weight:700;margin:9px 0 4px}
+h3{font-size:15.5px;font-weight:700;margin:12px 0 4px;color:#2440d0}
+.lead{color:#2440d0}
 strong,th{font-weight:700} em{font-style:normal}
 ul,ol{list-style:none;margin-bottom:6px}
 li{display:flex;gap:7px;margin-bottom:2px} li.sub{padding-inline-start:16px} li>div{flex:1;min-width:0}

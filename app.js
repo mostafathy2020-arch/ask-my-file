@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import * as G from './gemini.js';
 import * as P from './pdftools.js';
-import { md, esc, dirOf, cleanName, citesToNames, citesToNumbers, dropNotes, plainAnswer, htmlToMd } from './md.js';
+import { md, esc, dirOf, cleanName, citesToNames, citesToNumbers, dropNotes, plainAnswer, htmlToMd, cleanAnswer } from './md.js';
 import { chatToPdf } from './export.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -82,6 +82,7 @@ function colorOf(d) {
   }
   return SPINES[d.color];
 }
+const CAM_ICON = '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.4"/></svg>';
 const SPIN = '<span class="spinner" aria-hidden="true"><i></i><i></i><i></i></span>';
 // الملف ممكن يتمسح والرفع لسه شغال: منرجّعوش للتخزين
 const saveDoc = (d) => (state.docs.includes(d) ? db.putDoc(d) : Promise.resolve());
@@ -109,6 +110,15 @@ function setDocBusy(msg) {
   if (msg) el.innerHTML = `<div class="status row" style="margin:0">${SPIN}<span>${esc(msg)}</span></div>`;
 }
 
+// اسم مختلف لكل ملف: صور الموبايل ساعات كلها "image.jpg"، والمصدر بيتعرف بالاسم
+function freeName(name, others = state.docs) {
+  const taken = new Set(others.map((d) => cleanName(d.name)));
+  const ext = name.slice(stripExt(name).length);
+  let out = name;
+  for (let i = 2; taken.has(cleanName(out)); i++) out = `${stripExt(name)} (${i})${ext}`;
+  return out;
+}
+
 async function addFiles(files) {
   for (const f of files) {
     const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
@@ -119,7 +129,7 @@ async function addFiles(files) {
     }
     setDocBusy(`بيجهّز "${f.name}"…`);
     try {
-      const doc = { id: uid(), name: f.name, createdAt: Date.now(), selected: true };
+      const doc = { id: uid(), name: freeName(f.name), createdAt: Date.now(), selected: true };
       if (isPdf) {
         let pages;
         try {
@@ -189,7 +199,7 @@ function renderDocs() {
   const shelf = $('#shelf');
   const x = shelf.scrollLeft;
   shelf.innerHTML =
-    `<label class="add"><input type="file" multiple accept="application/pdf,image/*"><b>+</b>ضيف PDF<br>أو صور</label>` + state.docs.map(spineHtml).join('');
+    `<label class="add"><input type="file" multiple accept="application/pdf,image/*"><b>+</b>ضيف PDF<br>أو صور</label><button class="add cam-add" id="shelfCam">${CAM_ICON}صوّر<br>صفحة</button>` + state.docs.map(spineHtml).join('');
   shelf.scrollLeft = x;
   if (state.newId) shelf.querySelector('.spine.new')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   state.newId = null;
@@ -215,6 +225,7 @@ function renderDocs() {
 }
 
 $('#shelf').addEventListener('click', (e) => {
+  if (e.target.closest('#shelfCam')) return openCamera((f) => addFiles([f]), () => $('.add input').click());
   const b = e.target.closest('.spine');
   if (!b) return;
   state.openId = b.dataset.id;
@@ -525,7 +536,11 @@ const SYSTEM_PROMPT = `أنت "اسأل ملفك": مساعد بيجاوب من 
 
 القواعد (إلزامية):
 1) مصدرك الوحيد هو المستندات المرجعية المرفقة. ممنوع تضيف أي معلومة أو تعريف أو مثال أو رقم أو قانون من معرفتك العامة أو من النت، حتى لو متأكد منها.
-2) لو الإجابة مش موجودة في المستندات (كلها أو جزء منها) قول بوضوح: «المعلومة دي مش موجودة في الملفات اللي بعتها»، وجاوب على الجزء الموجود بس. ممنوع التخمين أو التكملة من عندك.
+2) قبل ما تجاوب راجع كل المستندات من أول صفحة لآخر صفحة، ومتقفش عند أول ملف أو أول نتيجة:
+   - لو المعلومة موجودة في أكتر من ملف، اجمعها من كل الملفات. ولو كل ملف بيقولها بشكل مختلف، اكتب اللي في كل واحد بعلامة مصدره.
+   - دوّر بالمعنى مش باللفظ: السؤال ممكن يكون بالعامية أو بمرادفات (أسباب = عوامل، صفات = خصائص، أنواع = أقسام = تصنيف) أو بلغة غير لغة الملف.
+   - تطبيق قانون أو طريقة من الملف على أرقام السؤال، والمقارنة، والاستنتاج، والتلخيص من كلام الملف: كل ده يعتبر موجود في الملفات، فجاوب عليه عادي. واحسب الأرقام خطوة خطوة واتأكد من الناتج.
+   - متقولش «المعلومة دي مش موجودة في الملفات اللي بعتها» غير لما تكون راجعت كل الصفحات وفعلًا مفيش حاجة عن الموضوع. ولو الموجود جزء بس، جاوب على الموجود وقول إيه الناقص. ممنوع التخمين أو التكملة من عندك.
 3) المصدر: في آخر كل فقرة أو نقطة اكتب علامة المصدر بالشكل ده بالظبط: [[رقم الملف|رقم الصفحة]] — مثال: [[1|12]]. رقم الملف هو ترتيبه في المستندات، ورقم الصفحة هو رقم الختم الأحمر [p N] اللي في ركن الصفحة (مش الرقم المطبوع في الكتاب). للصور اكتب الصفحة 1. لو نفس المصدر لكل النقط اكتبه مرة واحدة في الآخر.
    ممنوع تكتب اسم الملف أو رقم الصفحة في الكلام نفسه بأي شكل تاني، وممنوع تعمل فقرة للمصادر أو لأرقام الصفحات، حتى لو المستخدم سأل عن الصفحة: علامة المصدر كفاية لأن التطبيق بيعرضها له.
 4) الأسئلة: لو المستخدم بعت أسئلة (مكتوبة أو في صورة/ملف مرفق مع رسالته) حلّها كلها بالترتيب ومترقمة:
@@ -534,11 +549,12 @@ const SYSTEM_PROMPT = `أنت "اسأل ملفك": مساعد بيجاوب من 
    - مقالي: إجابة منظمة من كلام الملف.
    - مسائل: الخطوات باستخدام القوانين والطرق الموجودة في الملف بس.
    ولو سؤال مالوش إجابة في الملفات قول كده صراحة.
-   لو الأسئلة جاية في مرفق، اكتب نص كل سؤال بخط عريض قبل إجابته.
+   لو الأسئلة جاية في مرفق، اكتب نص كل سؤال كعنوان لوحده بالشكل ده: ## 1) نص السؤال — وتحته إجابته بالتفصيل. متسيبش ولا سؤال.
 5) المرفقات اللي مع رسالة المستخدم نفسها هي الأسئلة، مش مصدر معلومات.
 6) ابدأ بالإجابة على طول من غير مقدمات زي "بناءً على الملف". اقرا كلام الصفحات بدقة، ولو الصفحة متصوّرة بالميل أو مقلوبة لفّها في ذهنك واتأكد من كل كلمة من سياقها.
-7) اللغة: المستندات ممكن تكون عربي أو إنجليزي أو الاتنين مع بعض، واقراهم كلهم بنفس الدقة. رد بلغة السؤال مش بلغة الملف: سؤال عربي = إجابة بالعربي الواضح مع كتابة المصطلح الإنجليزي بين قوسين أول مرة، وسؤال إنجليزي = الإجابة كلها بالإنجليزي (والجملة بتاعة عدم الوجود تبقى: "This isn't in the files you sent."). لو طلب ترجمة، ترجم من نص الملف بس.
-8) لو طلب جدول لازم الإجابة تبقى جدول Markdown. نسّق الإجابة: العنوان سطر لوحده بـ ## (مش نقطة)، والتفاصيل نقط بـ -، والكلمة المهمة بخط عريض. لو الإجابة سطر أو اتنين اكتبها عادي من غير عناوين. واكتب المعادلات كنص عادي من غير LaTeX.`;
+7) اللغة: المستندات ممكن تكون عربي أو إنجليزي أو الاتنين مع بعض، واقراهم كلهم بنفس الدقة. رد بلغة السؤال مش بلغة الملف: سؤال عربي = إجابة بالعربي الواضح، ولو المصطلح مكتوب بالإنجليزي في الملف اكتبه بين قوسين أول مرة، وسؤال إنجليزي = الإجابة كلها بالإنجليزي (والجملة بتاعة عدم الوجود تبقى: "This isn't in the files you sent."). لو طلب ترجمة، ترجم من نص الملف بس.
+8) لو طلب جدول لازم الإجابة تبقى جدول Markdown. نسّق الإجابة: العنوان سطر لوحده بـ ## (مش نقطة)، والتفاصيل نقط بـ -، والكلمة المهمة بخط عريض. لو الإجابة سطر أو اتنين اكتبها عادي من غير عناوين. كل موضوع أو جزء في الإجابة ليه عنوان.
+9) المستخدم طالب مش مبرمج: ممنوع أي رموز برمجية في الإجابة — لا LaTeX ولا علامات $ ولا HTML ولا JSON. المعادلات اكتبها كلام عادي زي: الناتج = (220 - العمر) × 70%. المسموح بس: ## للعناوين، - للنقط، ** للخط العريض، الجداول، وعلامة المصدر.`;
 
 const LOCATE_SCHEMA = {
   type: 'OBJECT',
@@ -827,10 +843,10 @@ function openChat(c) {
   // نرجّع الكتب اللي الشات ده كان بيجاوب منها
   const books = state.docs.filter((d) => c.docs?.includes(d.id));
   if (books.length) {
-    state.docs.forEach((d) => {
-      const on = books.includes(d);
-      if (d.selected === on) return;
-      d.selected = on;
+    // بنزوّدهم على المختار، ومبنلغيش اختيار كتاب المستخدم ضافه بعد كده
+    books.forEach((d) => {
+      if (d.selected) return;
+      d.selected = true;
       saveDoc(d);
       prefetch(d);
     });
@@ -971,8 +987,8 @@ $('#attachRow').addEventListener('click', (e) => {
   state.pending.splice(+b.dataset.rm, 1);
   renderAttach();
 });
-$('#qAttach').addEventListener('change', async (e) => {
-  for (const f of e.target.files) {
+async function addAttachments(files) {
+  for (const f of files) {
     let blob = f;
     let mime = f.type || 'application/octet-stream';
     if (mime.startsWith('image/') && (f.size > 2 * MB || !/^image\/(png|jpeg|webp)$/.test(mime))) {
@@ -992,8 +1008,102 @@ $('#qAttach').addEventListener('change', async (e) => {
     toast('المرفقات كبيرة (أكتر من 14 ميجا). لو ملف أسئلة كبير ضيفه من تبويب الملفات أحسن.', 6000);
     state.pending.pop();
   }
-  e.target.value = '';
   renderAttach();
+}
+$('#qAttach').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  await addAttachments(files);
+});
+$('#qCam').addEventListener('click', () => openCamera((f) => addAttachments([f]), () => $('#qAttach').click()));
+
+/* ---------- الكاميرا ---------- */
+// كاميرا جوه التطبيق، لأن أزرار "موافق / إعادة" في كاميرا الموبايل شفافة ومينفعش نغيّرها
+const cam = { stream: null, shot: null, url: '', onShot: null, onPick: null };
+const camDlg = $('#camDlg');
+
+function camView(view, msg = '') {
+  camDlg.dataset.view = view; // live | shot | off
+  $('#camMsg').textContent = msg;
+}
+function camStop() {
+  cam.stream?.getTracks().forEach((t) => t.stop());
+  cam.stream = null;
+  $('#camVideo').srcObject = null;
+}
+async function camStart() {
+  camStop();
+  camView('off', 'بيفتح الكاميرا…');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    if (!camDlg.open || cam.stream) return stream.getTracks().forEach((t) => t.stop()); // اتقفلت وهي بتفتح
+    cam.stream = stream;
+    $('#camVideo').srcObject = stream;
+    await $('#camVideo').play();
+    camView('live');
+  } catch (e) {
+    if (!camDlg.open) return;
+    camStop();
+    camView('off', e?.name === 'NotAllowedError' ? 'اسمح للتطبيق يستخدم الكاميرا من إعدادات الموقع في Chrome، أو اختار صورة من الجهاز.' : 'الكاميرا مش راضية تفتح. اختار صورة من الجهاز.');
+  }
+}
+function openCamera(onShot, onPick) {
+  Object.assign(cam, { onShot, onPick, shot: null });
+  camDlg.showModal();
+  camStart();
+}
+async function camShoot() {
+  const v = $('#camVideo');
+  if (!cam.stream || !v.videoWidth) return;
+  $('#camShoot').disabled = true;
+  let blob = null;
+  try {
+    // صورة بدقة الكاميرا الكاملة، ولو اتأخرت ناخد اللقطة من الفيديو
+    if (window.ImageCapture) blob = await Promise.race([new ImageCapture(cam.stream.getVideoTracks()[0]).takePhoto(), new Promise((r) => setTimeout(r, 3500))]);
+  } catch {}
+  if (!blob?.size && v.videoWidth) {
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
+  }
+  $('#camShoot').disabled = false;
+  if (!blob || !camDlg.open) return;
+  cam.shot = blob;
+  URL.revokeObjectURL(cam.url);
+  cam.url = URL.createObjectURL(blob);
+  $('#camImg').src = cam.url;
+  camView('shot');
+}
+$('#camShoot').addEventListener('click', camShoot);
+$('#camAgain').addEventListener('click', () => {
+  cam.shot = null;
+  if (cam.stream?.active) camView('live');
+  else camStart();
+});
+$('#camOk').addEventListener('click', () => {
+  const t = new Date();
+  const name = `صورة ${[t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, '0')).join('-')}.jpg`;
+  const file = new File([cam.shot], name, { type: cam.shot.type || 'image/jpeg' });
+  camDlg.close();
+  cam.onShot(file);
+});
+$('#camPick').addEventListener('click', () => {
+  camDlg.close();
+  cam.onPick();
+});
+$('#camClose').addEventListener('click', () => camDlg.close());
+camDlg.addEventListener('close', () => {
+  camStop();
+  cam.shot = null;
+  URL.revokeObjectURL(cam.url);
+  $('#camImg').removeAttribute('src');
+});
+document.addEventListener('visibilitychange', () => {
+  if (!camDlg.open || cam.shot) return;
+  if (document.hidden) camStop();
+  else camStart();
 });
 
 /* الكتابة */
@@ -1227,6 +1337,9 @@ async function prepareDocs(docs, status, signal) {
   return Promise.all(docs.map((d) => (d._inline ? inlinePart(d._inline.blob, d._inline.mime) : { file_data: { mime_type: d.gemini.mime, file_uri: d.gemini.uri } })));
 }
 
+const NOT_FOUND = /(?:مش|غير) (?:موجود|مذكور)(?:ة|ه|ين)? في (?:ال)?(?:ملف|مستند)|(?:isn['’]t|not) in the files/i;
+const onlyNotFound = (m) => m?.mode !== 'locate' && m?.text?.length < 200 && NOT_FOUND.test(m.text);
+
 function buildContents({ docs, fileParts, history, text, attParts, mode }) {
   const intro = [{ text: `المستندات المرجعية (${docs.length}):` }];
   docs.forEach((d, i) => {
@@ -1235,7 +1348,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     intro.push({ text: `\n=== الملف ${i + 1}: «${d.name}» — ${desc} ===` });
     intro.push(fileParts[i]);
   });
-  intro.push({ text: '\n(دي كل المستندات المرجعية. أي إجابة لازم تكون منها هي بس.)' });
+  intro.push({ text: `\n(دي كل المستندات المرجعية${docs.length > 1 ? `، وعددها ${docs.length} — راجعهم كلهم مع كل سؤال` : ''}. أي إجابة لازم تكون منها هي بس.)` });
 
   const contents = [
     { role: 'user', parts: intro },
@@ -1250,6 +1363,8 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     const next = history[i + 1];
     if (m.role === 'user' && next?.role !== 'model') return; // سؤال إجابته اتحذفت
     // نتجاهل الأسئلة اللي ردها كان خطأ (ومعاها الخطأ نفسه)
+    // ورد "مش موجودة" القديم بيخلّي الموديل يكررها، فمبنبعتوش
+    if (onlyNotFound(m.role === 'model' ? m : next)) return;
     if (m.error || (!m.text && !m.items) || (m.role === 'user' && next?.error)) return;
     if (m.role === 'user') {
       const t = (m.mode === 'locate' ? 'حدد مكان العناوين دي:\n' : '') + (m.text || '(أسئلة في مرفق)') + (m.atts?.length ? `\n[كان مرفق مع الرسالة: ${m.atts.join('، ')}]` : '');
@@ -1266,6 +1381,7 @@ function buildContents({ docs, fileParts, history, text, attParts, mode }) {
     const anyStamped = docs.some((d) => (d._inline ? d._inline.stamped : d.gemini?.stamped));
     final.push({ text: locatePrompt(text, anyStamped) });
   } else {
+    if (docs.length > 1) final.push({ text: `(جاوب بعد مراجعة الـ ${docs.length} ملفات كلهم)` });
     if (text && dirOf(text) === 'ltr') final.push({ text: 'The next question is in English: write the entire answer in English, including the "not in the files" sentence. Keep the [[file|page]] source markers.' });
     final.push({ text: text || 'حل كل الأسئلة اللي في المرفق بالاعتماد على المستندات المرجعية بس.' });
   }
@@ -1325,9 +1441,10 @@ async function send() {
   if (state.busy) return runs.get(state.cur).ctrl.abort();
   if ($('.editing')) return toast('احفظ التعديل المفتوح الأول');
   stopVoice();
-  const text = input.value.trim();
+  let text = input.value.trim();
   const atts = state.pending.slice();
   if (!text && !atts.length) return;
+  if (!text && state.mode === 'ask') text = 'حل الأسئلة الموجودة في المرفق بالتفصيل';
   if (state.mode === 'locate' && !text) return toast('اكتب العناوين اللي عايز تدور عليها');
   const docs = readyDocs();
   if (!docs) return;
@@ -1391,6 +1508,7 @@ async function answer(chat, userMsg, docs) {
     };
     // لو الموديل مشغول (503) أو خلص حده المجاني (429) أو اتلغى (404) أو علّق، نجرب موديل تاني تلقائيًا
     let refreshed = false;
+    let noThink = false;
     const tried = new Set();
     // لو الموديل الأساسي فشل من شوية، نبدأ بالبديل اللي اشتغل علشان منستناش تاني
     const primary = primaryModel();
@@ -1401,8 +1519,13 @@ async function answer(chat, userMsg, docs) {
       tried.add(model);
       try {
         await ask(model);
+        await recheck(model);
         break;
       } catch (e) {
+        if (e.status === 400 && /think/i.test(e.message) && !noThink) {
+          noThink = true; // موديل مبيدعمش التفكير
+          continue;
+        }
         // نسخة الملف عند جوجل انتهت: نرفعه تاني ونكمل من غير ما المستخدم يحس
         if (!refreshed && [400, 403, 404].includes(e.status) && /\bfiles?\b/i.test(e.message) && !ctrl.signal.aborted) {
           refreshed = true;
@@ -1428,7 +1551,24 @@ async function answer(chat, userMsg, docs) {
     state.fallback = model !== primary ? { from: primary, to: model, at: Date.now() } : null;
     fillModel(mEl, modelMsg);
 
-    async function ask(model) {
+    // لو قال "مش موجودة" نخليه يدوّر مرة تانية قبل ما نصدّقه
+    async function recheck(model) {
+      if (mode === 'locate' || !NOT_FOUND.test(modelMsg.text)) return;
+      const first = modelMsg.text;
+      const parts = body.contents[body.contents.length - 1].parts;
+      parts.push({ text: 'مراجعة: فيه احتمال كبير إن الإجابة موجودة بصياغة مختلفة. عدّي على كل صفحة في كل ملف ودوّر بالمعنى والمرادفات، وبعدين اكتب الإجابة النهائية كاملة من غير ما تذكر المراجعة دي. قول إنها مش موجودة بس لو اتأكدت.' });
+      try {
+        await ask(model, 'بيدوّر تاني في كل الملفات…');
+      } catch (e) {
+        if (ctrl.signal.aborted) throw e;
+        modelMsg.text = first;
+      }
+    }
+
+    async function ask(model, label = 'بيقرا الملفات ويفكّر…') {
+      // من غير تفكير الموديل السريع بيقف عند أول ملف وبيغلط في الحساب
+      if (!noThink && /gemini-(?:[3-9]|flash|pro)/.test(model)) body.generationConfig.thinkingConfig = { thinkingLevel: 'high' };
+      else delete body.generationConfig.thinkingConfig;
       // مهلة: لو الموديل معلّق ومبيردش، نلغي ونجرب غيره
       const att = new AbortController();
       const onAbort = () => att.abort();
@@ -1437,7 +1577,7 @@ async function answer(chat, userMsg, docs) {
       let timer = setTimeout(() => {
         timedOut = true;
         att.abort();
-      }, mode === 'locate' ? 60e3 : 25e3);
+      }, mode === 'locate' ? 75e3 : 50e3);
       try {
         if (mode === 'locate') {
           status('بيدوّر على العناوين في الملفات…');
@@ -1448,14 +1588,14 @@ async function answer(chat, userMsg, docs) {
           modelMsg.text = locateAsText(modelMsg);
           return;
         }
-        status('بيقرا ويفكّر…');
+        status(label);
         let acc = '';
         for await (const ch of G.streamGenerate(key, model, body, att.signal)) {
           clearTimeout(timer); // أول ما الرد يبدأ نلغي المهلة
           if (ch.blocked) throw new Error('Gemini رفض يرد على السؤال ده (' + ch.blocked + ').');
           if (ch.text) {
             acc += ch.text;
-            modelMsg.text = citesToNames(acc, docs);
+            modelMsg.text = citesToNames(cleanAnswer(acc), docs);
             mEl.innerHTML = md(modelMsg.text, { cite: citer(), streaming: true });
             scrollBottom();
           }
@@ -1463,7 +1603,7 @@ async function answer(chat, userMsg, docs) {
           if (ch.finish === 'SAFETY' || ch.finish === 'RECITATION') acc += '\n\n_(Gemini وقف الإجابة لأسباب الحماية)_';
         }
         if (!acc.trim()) throw new G.GeminiError('مجاش رد. جرّب تاني.', 502);
-        modelMsg.text = citesToNames(acc, docs);
+        modelMsg.text = citesToNames(cleanAnswer(acc), docs);
       } catch (e) {
         if (timedOut && !ctrl.signal.aborted) throw new G.GeminiError('الرد اتأخر أوي. جرّب تاني بعد شوية.', 504);
         throw e;
@@ -1631,6 +1771,14 @@ addEventListener('offline', updateNet);
 async function init() {
   try {
     state.settings = { ...state.settings, ...((await db.get('settings')) || {}) };
+    state.docs = ((await db.allDocs()) || []).sort((a, b) => a.createdAt - b.createdAt);
+    for (const [i, d] of state.docs.entries()) {
+      const name = freeName(d.name, state.docs.slice(0, i));
+      if (name !== d.name) {
+        d.name = name;
+        saveDoc(d);
+      }
+    }
     state.chats = (await db.allChats()) || [];
     // الشات الوحيد بتاع النسخة القديمة بيتنقل للشاتات المحفوظة
     const legacy = await db.get('chat');
@@ -1640,13 +1788,13 @@ async function init() {
       await db.set('chat', []);
       state.chats.push(c);
     }
-    for (const m of state.chats.flatMap((c) => c.messages)) {
+    for (const [c, m] of state.chats.flatMap((c) => c.messages.map((m) => [c, m]))) {
       if (m.role !== 'model') continue;
       m.text = dropNotes(m.text);
+      if (!m.items && !m.error) m.text = citesToNames(cleanAnswer(m.text), (c.docs || []).map((id) => state.docs.find((d) => d.id === id) || { name: 'ملف محذوف' }), true);
       if (!m.text && !m.items) Object.assign(m, { error: true, text: 'الإجابة متكملتش لأن التطبيق اتقفل.' });
     }
     state.cur = state.chats.reduce((a, b) => (a && a.at > b.at ? a : b), null);
-    state.docs = ((await db.allDocs()) || []).sort((a, b) => a.createdAt - b.createdAt);
   } catch (e) {
     toast('مشكلة في التخزين: ' + e.message, 6000);
   }

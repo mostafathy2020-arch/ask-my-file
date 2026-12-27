@@ -20,6 +20,7 @@
   --btn: #1e1b3a;
   --btn-text: #ffffff;
   --mark: #ffe08a;
+  --head: #2440d0;
   --mark-text: #1e1b3a;
   --nav: #1e1b3a;
   --nav-text: #c9c6e4;
@@ -44,6 +45,7 @@
     --btn: #ffc22e;
     --btn-text: #1e1b3a;
     --mark: #ffc22e;
+    --head: #ffc22e;
     --nav: #0d0b1c;
     --bad: #ff9d92;
     --bad-soft: #43202c;
@@ -104,6 +106,8 @@ body[data-tab="files"] .top h1 { font-size: clamp(3.4rem, 17vw, 5.6rem); line-he
 .add { display: grid; place-content: center; justify-items: center; flex: none; width: 92px; height: 178px; border: 2.5px dashed currentColor; border-bottom: 0; border-radius: 6px 6px 0 0; font-size: .85rem; font-weight: 700; line-height: 1.4; text-align: center; cursor: pointer; }
 .add b { font: 400 3rem/1 var(--display); }
 .add:has(input:focus-visible) { outline: 3px solid #2f6bff; }
+.cam-add { width: 80px; padding: 0; background: none; color: inherit; line-height: 1.4; }
+.cam-add svg { margin-bottom: 8px; }
 .add input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 
 .busy { padding: 14px 0 0; }
@@ -157,7 +161,8 @@ body[data-tab="files"] .top h1 { font-size: clamp(3.4rem, 17vw, 5.6rem); line-he
 .msg.model { background: var(--sheet); border-radius: 10px; padding: 16px 18px 8px; overflow-wrap: anywhere; }
 .msg.error { background: var(--bad-soft); color: var(--bad); padding-bottom: 16px; }
 .md p { margin-block: 0 .65em; }
-.md h3 { margin: 1em 0 .3em; font-size: 1.08rem; font-weight: 700; line-height: 1.5; }
+.md h3 { margin: 1.1em 0 .35em; font-size: 1.28rem; font-weight: 700; line-height: 1.5; color: var(--head); }
+.md strong.lead { color: var(--head); }
 .md > h3:first-child { margin-top: 0; }
 .md ul, .md ol { list-style: none; margin: 0 0 .7em; padding: 0; }
 .md li { display: flex; gap: .55em; margin-bottom: .3em; }
@@ -286,6 +291,24 @@ dialog::backdrop { background: rgba(14, 11, 34, .6); }
 .strips { flex: none; display: flex; gap: 2px; align-items: flex-end; min-width: 12px; height: 38px; }
 .strips i { width: 8px; height: 100%; border-radius: 2px 2px 0 0; }
 .strips i:nth-child(even) { height: 80%; }
+
+/* الكاميرا: كل الأزرار بخلفية مصمتة */
+.cam { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; background: #0d0b1c; color: #fff; }
+.cam-in { display: flex; flex-direction: column; height: 100%; }
+.cam-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; }
+.cam-stage video, .cam-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.cam-stage p { margin: 0; padding: 0 28px; max-width: 26rem; text-align: center; }
+.cam-x { position: absolute; top: calc(12px + env(safe-area-inset-top)); inset-inline-start: 12px; width: 48px; height: 48px; border: 0; border-radius: 8px; background: #fff; color: #1e1b3a; font-size: 1.2rem; }
+.cam-bar { display: grid; align-items: center; gap: 12px; padding: 16px 16px calc(18px + var(--safe-b)); background: #0d0b1c; }
+.cam-shotbar { grid-template-columns: 1fr 1fr; }
+.cam-livebar { grid-template-columns: 1fr auto 1fr; }
+.cam-bar button { border: 0; border-radius: 10px; font-weight: 700; }
+.cam-ok, .cam-again { min-height: 60px; padding: 6px 12px; background: #fff; color: #1e1b3a; font-size: 1.25rem; }
+.cam-livebar .cam-again { font-size: .88rem; line-height: 1.4; }
+.cam-ok { background: #ffc22e; }
+.cam-bar .cam-shoot { width: 76px; height: 76px; border: 6px solid #ffc22e; border-radius: 50%; background: #fff; }
+.cam-shoot:disabled { opacity: .5; }
+.cam:not([data-view="live"]) :is(video, .cam-shoot), .cam:not([data-view="shot"]) :is(.cam-stage img, .cam-shotbar), .cam[data-view="shot"] .cam-livebar { display: none; }
 
 .viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; flex-direction: column; background: #151328; color: #fff; }
 .viewer[open] { display: flex; }

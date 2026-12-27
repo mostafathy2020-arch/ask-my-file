@@ -13,11 +13,58 @@ export function dirOf(src) {
 }
 
 // الموديل بيكتب رقم الملف [[1|5]] — بنخزن اسم الملف بداله علشان يفضل صح لو الملفات اتغيرت
-export const citesToNames = (text, docs) =>
+// keep: للرسايل القديمة، المصدر اللي ملفه اتحذف بيفضل زي ما هو
+export const citesToNames = (text, docs, keep = false) =>
   text.replace(CITE, (m, f, p) => {
-    const d = docs[+f - 1] || docs.find((x) => cleanName(x.name) === f) || (docs.length === 1 ? docs[0] : null);
-    return d ? `[[${cleanName(d.name)}|${p}]]` : '';
+    const exact = docs.find((x) => cleanName(x.name) === f);
+    const num = /^\D{0,12}(\d{1,3})$/.exec(f)?.[1];
+    if (keep && !exact && !num) return m;
+    const d = exact || docs[num - 1] || (docs.length === 1 ? docs[0] : null);
+    const page = p.replace(/[^\d,،\-–]/g, '') || '1';
+    return d ? `[[${cleanName(d.name)}|${page}]]` : '';
   });
+
+const TEX = { times: '×', cdot: '·', div: '÷', pm: '±', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', approx: '≈', rightarrow: '→', to: '→', Rightarrow: '⇐', leftarrow: '←', infty: '∞', sum: 'Σ', pi: 'π', alpha: 'α', beta: 'β', gamma: 'γ', theta: 'θ', lambda: 'λ', mu: 'μ', sigma: 'σ', Delta: 'Δ', delta: 'δ', omega: 'ω', circ: '°', quad: ' ', qquad: ' ' };
+const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', '-': '⁻', '+': '⁺', n: 'ⁿ' };
+function plainMath(s) {
+  for (let i = 0; i < 4; i++) {
+    s = s
+      .replace(/\\(?:text|mathrm|mathbf|textbf|mathit|operatorname)\s*\{([^{}]*)\}/g, '$1')
+      .replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (m, a, b) => `${/[\s+\-]/.test(a.trim()) ? `(${a})` : a} ÷ ${/[\s+\-]/.test(b.trim()) ? `(${b})` : b}`)
+      .replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)');
+  }
+  return s
+    .replace(/\\(?:(?:left|right|displaystyle)(?![A-Za-z])|[,;!:])/g, '')
+    .replace(/\\([A-Za-z]+)/g, (m, c) => TEX[c] ?? c)
+    .replace(/\\([%$#&_{}])/g, '$1')
+    .replace(/\^\{?([\d+\-n]+)\}?/g, (m, e) => [...e].map((c) => SUP[c]).join(''))
+    .replace(/_\{([^{}]*)\}/g, '$1')
+    .replace(/[{}]/g, '');
+}
+
+// الموديل ساعات بيكتب رموز برمجية (LaTeX، HTML، علامات مصدر مكسورة): بنرجّعها كلام عادي
+export function cleanAnswer(src) {
+  return String(src || '')
+    .replace(/^[ \t]*(?:```|~~~)[^\n]*$/gm, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/<\/?(?:strong|b)>/gi, '**')
+    .replace(/<\/?(?:p|div|span|u|i|em|ul|ol|li|h\d|font|center|sub|sup|table|tr|td|th|thead|tbody|mark|small|code|pre)(?:\s[^<>]*)?>/gi, '')
+    // [[1|2], [1|3]] و [[1|2]، [2|3]] و [1|2]
+    .replace(/\[{1,2}\s*[^[\]|\n]{1,120}\|[^[\]|\n]{1,40}\](?:\s*[,،;و]?\s*\[\s*[^[\]|\n]{1,120}\|[^[\]|\n]{1,40}\])*\]?/g, (m) => {
+      const all = [...m.matchAll(/\[\s*([^[\]|]+?)\s*\|\s*([^[\]|]+?)\s*\]/g)];
+      return all.map((x) => `[[${x[1]}|${x[2]}]]`).join(' ');
+    })
+    .replace(/\$\$([\s\S]{1,600}?)\$\$/g, (m, t) => plainMath(t).trim())
+    .replace(/\\\[([\s\S]{1,600}?)\\\]/g, (m, t) => plainMath(t).trim())
+    .replace(/\\\(([\s\S]{1,300}?)\\\)/g, (m, t) => plainMath(t).trim())
+    .replace(/\$([^$\n]{1,200})\$/g, (m, t) => (/[\\^_=+×*/<>]|^\s*[A-Za-z]\w?\s*$/.test(t) ? plainMath(t).trim() : m))
+    .replace(/\\(?:frac|dfrac|sqrt|text|times|cdot|div|rightarrow|Rightarrow|leq?|geq?|neq?|approx|pm)(?![A-Za-z])[^\n]*/g, plainMath)
+    .replace(/\*{3}([^*\n]+)\*{3}/g, '**$1**')
+    .replace(/^([ \t]*)(?:[-*•]|\d+[.)])[ \t]+(#{1,6}[ \t])/gm, '$2')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/→/g, dirOf(src) === 'rtl' ? '←' : '→'); // السهم يمشي مع اتجاه القراية
+}
+
 export const citesToNumbers = (text, docs) =>
   text.replace(CITE, (m, f, p) => {
     const i = docs.findIndex((d) => cleanName(d.name) === f);
@@ -52,7 +99,10 @@ function inline(raw, cite) {
     .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
     .replace(/\[p\s*(\d{1,4})\]/g, '\u0001$1\u0002')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
+    // العنوان الجانبي في أول السطر (زي "التعريف:") بياخد لون العناوين
+    .replace(/^\s*\*\*([^*]+?)(:?)\*\*(\s*:)?/, (m, t, a, b) => `<strong${a || b ? ' class="lead"' : ''}>${t}${a}</strong>${b || ''}`)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*\*/g, '')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
     .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,،])/g, '$1<em>$2</em>')
     .replace(/(صفحة|صفحات|(?<![\u0600-\u06FF])ص\.?|\bpages?|\bp\.)\s*(\d{1,4})/gi, '$1 <a class="pg" data-p="$2">$2</a>')
@@ -86,7 +136,7 @@ export function md(src, { cite = defaultCite, streaming = false } = {}) {
       while (i < lines.length && isRow(lines[i])) html += '<tr>' + split(lines[i++]).map((c) => `<td${d(c)}>${inl(c)}</td>`).join('') + '</tr>';
       i--;
       html += '</tbody></table></div>';
-    } else if ((m = l.match(/^\s*(#{1,6})\s+(.*)/))) {
+    } else if ((m = l.match(/^\s*(#{1,6})\s+(.*)/) || l.match(/^\s*(\*\*)([^*]+)\*\*\s*:?\s*$/))) {
       close();
       html += `<h3${d(m[2])}>${inl(m[2].replace(/\*\*/g, ''))}</h3>`;
     } else if ((m = l.match(/^(\s*)[-*•]\s+(.*)/))) {
